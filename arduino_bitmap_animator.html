@@ -82,14 +82,28 @@ button:disabled { opacity: .4; cursor: default; }
 .tabs {
   display: flex;
   gap: 6px;
-  margin: 20px 0;
+  margin: 20px 0 12px;
   border-bottom: 1px solid #cbd2dc;
+  overflow-x: auto;
 }
 
 .tab {
+  flex: none;
+  white-space: nowrap;
   border-radius: 6px 6px 0 0;
   border-bottom: 0;
 }
+
+.filebtn {
+  padding: 8px 12px;
+  border: 1px solid #cbd2dc;
+  border-radius: 7px;
+  background: white;
+  color: #293241;
+  cursor: pointer;
+}
+
+.filebtn:hover { background: #edf2f8; }
 
 .tab.active {
   background: #2563eb;
@@ -111,6 +125,9 @@ button:disabled { opacity: .4; cursor: default; }
 }
 
 #grid, #tile-grid {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   display: grid;
   width: max-content;
   gap: 1px;
@@ -119,8 +136,8 @@ button:disabled { opacity: .4; cursor: default; }
 }
 
 .pixel {
-  width: 24px;
-  height: 24px;
+  width: var(--px, 24px);
+  height: var(--px, 24px);
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -146,6 +163,25 @@ textarea {
   color: #64748b;
   min-height: 18px;
 }
+
+.midi-notes-wrap {
+  max-height: 55vh;
+  overflow: auto;
+  margin-top: 10px;
+  border: 1px solid #dce1e8;
+  border-radius: 8px;
+}
+.midi-notes { width: 100%; border-collapse: collapse; font-size: 13px; }
+.midi-notes th, .midi-notes td {
+  padding: 4px 6px;
+  border-bottom: 1px solid #e5e9f0;
+  text-align: left;
+  white-space: nowrap;
+}
+.midi-notes th { position: sticky; top: 0; background: white; z-index: 1; }
+.midi-notes input { width: 86px; padding: 4px; }
+.midi-notes input[type="number"] { font-size: 13px; }
+.midi-note-delete { padding: 3px 8px; }
 
 #tile-list, #map-palette {
   display: flex;
@@ -175,6 +211,7 @@ textarea {
   display: block;
   width: 100%;
   max-height: 65vh;
+  max-height: 65dvh;
   overflow: auto;
   touch-action: pan-x pan-y;
 }
@@ -186,6 +223,12 @@ textarea {
   max-width: none;
   cursor: crosshair;
   touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+#map-canvas.pan {
+  touch-action: pan-x pan-y;
+  cursor: grab;
 }
 
 #map-palette {
@@ -234,26 +277,54 @@ textarea {
   font-size: 13px;
 }
 
-.trk { border-collapse: collapse; font-size: 13px; }
-.trk th, .trk td { padding: 2px 6px; border-bottom: 1px solid #e5e9f0; text-align: left; }
-.trk th { position: sticky; top: 0; background: white; }
-.trk input { width: 56px; padding: 3px; }
-.trk input[type="checkbox"] { width: auto; }
-.trk select { padding: 3px; border: 1px solid #cbd2dc; border-radius: 5px; font: inherit; }
-.trk tr.sel { background: #eff6ff; }
-.trk tr.playing { background: #fef3c7; }
-.trk .pname { display: inline-block; min-width: 34px; font-family: monospace; }
+
 #sfxTable, #patTable { display: inline-block; max-width: 100%; max-height: 60vh; overflow: auto; }
 
 @media(max-width:600px) {
-  body { padding: 0 10px; }
+  body { margin: 12px auto; padding: 0 10px; }
+  h1 { font-size: 22px; }
   .panel { padding: 12px; }
-  .pixel { width: 20px; height: 20px; }
+  .toolbar { gap: 6px; }
+  button, .filebtn { min-height: 40px; }
+  input, select, textarea { font-size: 16px; }
+  input[type="text"] { width: 130px; }
+  textarea { height: 200px; }
+  #map-wrap { max-height: 55vh; max-height: 55dvh; }
 }
+
+.rail { display: none; flex-direction: column; gap: 8px; width: 150px; }
+.rail button { text-align: left; }
+@media (min-width: 1440px) {
+  .rail { position: fixed; top: 140px; }
+  .rail-left { display: flex; left: calc(50% - 720px); }
+  .rail-right { right: calc(50% - 720px); }
+  .rail-right { display: none; }
+  body:has(#music.active) .rail-right { display: flex; }
+}
+
+.help-btn { width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; line-height: 18px; margin-left: 4px; flex: 0 0 auto; }
+.help-pop { position: absolute; z-index: 1000; max-width: 290px; background: #1d2028; color: #e6e8ee; border: 1px solid #3a3f4c; border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.45; display: none; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.help-pop.show { display: block; }
 </style>
 </head>
 
 <body>
+
+<aside class="rail rail-left">
+  <button id="railUndo">↶ Undo</button>
+  <button id="railRedo">↷ Redo</button>
+  <button id="railSave" class="primary">Save file</button>
+  <button id="railOpen">Open file</button>
+  <button id="railNew" class="danger">New project</button>
+  <button id="railMode">Draw / Erase</button>
+  <span id="saveStatus" class="hint"></span>
+  <button onclick="window.scrollTo({top:0,behavior:'smooth'})">Top ↑</button>
+</aside>
+<aside class="rail rail-right">
+  <button id="railPlay" class="primary">▶ Play MIDI</button>
+  <button id="railStop">■ Stop</button>
+  <button id="railMidi">Load MIDI</button>
+</aside>
 
 <h1>Arduino Bitmap Animator</h1>
 <p class="subtitle">Sprite animations, tile editor and map maker</p>
@@ -263,6 +334,11 @@ textarea {
   <button class="tab" data-page="tiles">Tiles</button>
   <button class="tab" data-page="map">Map</button>
   <button class="tab" data-page="music">Music</button>
+</div>
+
+<div class="toolbar" style="margin-bottom:6px">
+  <button id="eraser">Mode: Draw</button>
+  <span class="hint">Tap to switch between draw and erase (replaces right-click on touch screens).</span>
 </div>
 
 <!-- ANIMATION -->
@@ -297,7 +373,7 @@ textarea {
 
 <section class="panel">
 <h3>Editor</h3>
-<p class="hint">Click or drag to draw. Right-click or Shift + drag to erase.</p>
+<p class="hint">Click or drag to draw. Right-click or Shift + drag to erase (or use the mode button).</p>
 <div id="grid-wrap"><div id="grid"></div></div>
 </section>
 
@@ -307,8 +383,10 @@ textarea {
   <label>Array name <input id="arrayName" type="text" value="player_bmp"></label>
   <button id="export" class="primary">Export 1D array</button>
   <button id="copy">Copy output</button>
+  <button id="importAnim">Import</button>
+  <label class="filebtn">Open file <input id="openAnim" type="file" accept=".h,.c,.cpp,.ino,.txt" hidden></label>
 </div>
-<textarea id="output" spellcheck="false"></textarea>
+<textarea id="output" spellcheck="false" placeholder="Output appears here. To import, paste a previous export (with its // @abm line) and press Import."></textarea>
 <p id="status" class="status"></p>
 </section>
 </div>
@@ -346,7 +424,7 @@ textarea {
 <div class="toolbar">
   <label>Name <input id="tileName" type="text" value="GROUND"></label>
 </div>
-<p class="hint">Click or drag to draw. Right-click or Shift + drag to erase.</p>
+<p class="hint">Click or drag to draw. Right-click or Shift + drag to erase (or use the mode button).</p>
 <div id="tile-grid-wrap"><div id="tile-grid"></div></div>
 </section>
 
@@ -356,8 +434,10 @@ textarea {
   <label>Array name <input id="tileArrayName" type="text" value="tiles"></label>
   <button id="exportTiles" class="primary">Export tiles</button>
   <button id="copyTiles">Copy output</button>
+  <button id="importTiles">Import</button>
+  <label class="filebtn">Open file <input id="openTiles" type="file" accept=".h,.c,.cpp,.ino,.txt" hidden></label>
 </div>
-<textarea id="tileOutput" spellcheck="false"></textarea>
+<textarea id="tileOutput" spellcheck="false" placeholder="Output appears here. To import, paste a previous export (with its // @abm line) and press Import."></textarea>
 <p id="tileStatus" class="status"></p>
 </section>
 </div>
@@ -414,9 +494,10 @@ textarea {
 <div class="toolbar" style="margin-bottom:12px">
   <button id="fillMap">Fill with selected tile</button>
   <button id="clearMap">Clear map</button>
+  <button id="panMode">Pan: off</button>
 </div>
 
-<p class="hint">Left-click or drag to paint. Right-click or Shift + drag to erase. Scroll horizontally and vertically to navigate large maps.</p>
+<p class="hint">Left-click or drag to paint. Right-click or Shift + drag to erase (or use the mode button). Scroll horizontally and vertically to navigate large maps.</p>
 
 <div id="map-wrap">
   <canvas id="map-canvas"></canvas>
@@ -431,15 +512,89 @@ textarea {
   <label>Array name <input id="mapArrayName" type="text" value="level1"></label>
   <button id="exportMap" class="primary">Export map</button>
   <button id="copyMap">Copy output</button>
+  <button id="importMap">Import</button>
+  <label class="filebtn">Open file <input id="openMap" type="file" accept=".h,.c,.cpp,.ino,.txt" hidden></label>
 </div>
-<textarea id="mapOutput" spellcheck="false"></textarea>
+<textarea id="mapOutput" spellcheck="false" placeholder="Output appears here. To import, paste a previous export (with its // @abm line) and press Import."></textarea>
 <p id="mapExportStatus" class="status"></p>
+</section>
+</div>
+
+<!-- MUSIC -->
+
+<div id="music" class="page">
+<section class="panel">
+<h3>MIDI player</h3>
+<div class="toolbar">
+  <button id="mPlayMidi" class="primary">▶ Play MIDI</button>
+  <button id="mStop">■ Stop</button>
+  <label class="filebtn">Load MIDI <input id="midiFile" type="file" accept=".mid,.midi" hidden></label>
+  <label>Volume <input id="mVol" type="range" min="0" max="100" value="70" style="width:110px"></label>
+</div>
+<div class="toolbar">
+  <label>Waveform
+    <select id="midiWave">
+      <option value="0">Triangle</option>
+      <option value="1">Tilted saw</option>
+      <option value="2">Sawtooth</option>
+      <option value="3">Square</option>
+      <option value="4">Pulse</option>
+      <option value="5">Organ</option>
+      <option value="6">Noise</option>
+      <option value="7">Phaser</option>
+    </select>
+  </label>
+  <label title="The MIDI pitch encoded note value 0 will play. Unilang's default is 36 (C2).">
+    Note 0 base pitch <input id="midiBasePitch" type="number" min="0" max="127" step="1" value="36">
+  </label>
+  <label>Start at (s) <input id="midiStart" type="number" min="0" step="0.1" value="0"></label>
+  <label><input id="midiLoop" type="checkbox" style="width:auto;padding:0"> Loop</label>
+</div>
+<p class="hint">Preview uses the selected waveform and preserves MIDI pitch, timing, tempo changes and overlaps. For Unilang export, note value 0 is the selected base pitch and note value 63 is 63 semitones above it. Default 36 preserves old sound data; choose a lower base for lower songs. Export timing is quantized and only four simultaneous voices can play; in denser chords, higher notes are prioritized and lower notes may be shortened or dropped. Original MIDI instrument patches are not reproduced.</p>
+<div class="toolbar">
+  <button id="midiAddNote" disabled>Add note</button>
+  <span id="midiNoteCount" class="hint">Load a MIDI to edit its notes.</span>
+</div>
+<div id="midiNotesWrap" class="midi-notes-wrap">
+  <table id="midiNotes" class="midi-notes"></table>
+</div>
+<p id="mStatus" class="status"></p>
+</section>
+<section class="panel">
+  <h3>Unilang audio export</h3>
+  <div class="toolbar">
+    <label>Name prefix <input id="mPrefix" type="text" value="midi_song"></label>
+    <button id="mExport" class="primary" disabled>Generate Unilang code</button>
+    <button id="mCopy">Copy code</button>
+  </div>
+  <textarea id="mOutput" spellcheck="false" placeholder="Load a MIDI file and generate Unilang-compatible audio arrays here."></textarea>
+  <p id="mExportStatus" class="status"></p>
 </section>
 </div>
 
 <script>
 (() => {
 const $ = id => document.getElementById(id);
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  e.append(...kids);
+  return e;
+}
+
+let eraseMode = false;
+
+$('eraser').onclick = () => {
+  eraseMode = !eraseMode;
+  $('eraser').textContent = eraseMode ? 'Mode: Erase' : 'Mode: Draw';
+  $('eraser').classList.toggle('primary', eraseMode);
+};
+
+function fitPx(wrap, cols) {
+  const room = (wrap.parentElement.clientWidth || window.innerWidth) - 66;
+  return Math.max(10, Math.min(24, Math.floor(room / cols) - 1));
+}
 
 function validName(name) {
   return /^[A-Za-z_]\w*$/.test(name);
@@ -483,6 +638,10 @@ document.querySelectorAll('.tab').forEach(tab => {
     if (tab.dataset.page === 'map') {
       renderMap();
       renderMapPalette();
+    } else if (tab.dataset.page === 'tiles') {
+      renderTileGrid();
+    } else if (tab.dataset.page === 'animation') {
+      renderAnimation();
     }
   };
 });
@@ -542,7 +701,8 @@ function renderAnimation() {
     Number($('onion').value) || 0));
 
   animGrid.replaceChildren();
-  animGrid.style.gridTemplateColumns = `repeat(${width}, 24px)`;
+  animGrid.style.setProperty('--px', fitPx($('grid-wrap'), width) + 'px');
+  animGrid.style.gridTemplateColumns = `repeat(${width}, var(--px))`;
 
   const fragment = document.createDocumentFragment();
 
@@ -606,14 +766,15 @@ function setupDrawing(grid, paint) {
     e.preventDefault();
 
     active = true;
-    value = !(e.button === 2 || e.shiftKey);
+    value = !(e.button === 2 || e.shiftKey || eraseMode);
     paint(Number(cell.dataset.index), value);
   });
 
   grid.addEventListener('pointermove', e => {
     if (!active) return;
-    const cell = e.target.closest('.pixel');
-    if (cell) paint(Number(cell.dataset.index), value);
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const cell = hit && hit.closest('.pixel');
+    if (cell && grid.contains(cell)) paint(Number(cell.dataset.index), value);
   });
 
   window.addEventListener('pointerup', () => active = false);
@@ -719,7 +880,11 @@ function exportAnimation() {
     lines.join('\n') +
     '\n};\n\n' +
     `// ${width}x${height}, ${frames.length} frames, ` +
-    `${bytesPerRow * height} bytes per frame`;
+    `${bytesPerRow * height} bytes per frame\n` +
+    metaLine('animation', {
+      name, w: width, h: height, frames: frames.length,
+      fps: Number($('fps').value) || 8
+    });
 
   $('status').textContent = 'Animation exported.';
 }
@@ -806,8 +971,9 @@ function selectTile(index) {
 
 function renderTileGrid() {
   tileGrid.replaceChildren();
+  tileGrid.style.setProperty('--px', fitPx($('tile-grid-wrap'), tileSize) + 'px');
   tileGrid.style.gridTemplateColumns =
-    `repeat(${tileSize}, 24px)`;
+    `repeat(${tileSize}, var(--px))`;
 
   const fragment = document.createDocumentFragment();
 
@@ -1084,6 +1250,7 @@ function exportTiles() {
   lines.push('};');
   lines.push('');
   lines.push(`// ${tiles.length} tiles, ${tileSize * tileSize / 8} bytes per tile`);
+  lines.push(metaLine('tiles', { name, size: tileSize, names: tiles.map(t => t.name) }));
 
   $('tileOutput').value = lines.join('\n');
   $('tileStatus').textContent = 'Tiles exported.';
@@ -1109,6 +1276,7 @@ let activeBrush = -1;
 let brushMode = false;
 let zoom = 3;
 let mapDrawing = false;
+let mapPan = false;
 let mapDrawValue = 1;
 
 const mapCanvas = $('map-canvas');
@@ -1516,13 +1684,13 @@ function getMapIndex(event) {
 }
 
 mapCanvas.addEventListener('pointerdown', e => {
-  if (e.button !== 0 && e.button !== 2) return;
+  if (mapPan || (e.button !== 0 && e.button !== 2)) return;
 
   e.preventDefault();
 
   mapDrawing = true;
 
-  mapDrawValue = e.button === 2 || e.shiftKey
+  mapDrawValue = e.button === 2 || e.shiftKey || eraseMode
     ? 0
     : selectedMapTile;
 
@@ -1596,6 +1764,13 @@ $('clearMap').onclick = () => {
   renderMap();
 };
 
+$('panMode').onclick = () => {
+  mapPan = !mapPan;
+  mapCanvas.classList.toggle('pan', mapPan);
+  $('panMode').textContent = 'Pan: ' + (mapPan ? 'on' : 'off');
+  $('panMode').classList.toggle('primary', mapPan);
+};
+
 function exportMap() {
   const name = $('mapArrayName').value.trim();
 
@@ -1622,6 +1797,11 @@ function exportMap() {
   }
 
   lines.push('};');
+  lines.push('');
+  lines.push(metaLine('map', {
+    name, w: mapWidth, h: mapHeight,
+    edge: $('edgeSolid').checked, brushes
+  }));
 
   $('mapOutput').value = lines.join('\n');
 
@@ -1635,6 +1815,955 @@ $('copyMap').onclick = () => {
   copyOutput($('mapOutput'), $('mapExportStatus'));
 };
 
+// ============================================================
+// IMPORT
+// ============================================================
+
+function metaLine(kind, obj) {
+  return `// @abm ${kind} ` + JSON.stringify({ v: 1, ...obj });
+}
+
+function readMeta(text) {
+  const found = {};
+
+  for (const m of text.matchAll(/^[ \t]*\/\/[ \t]*@abm[ \t]+(\w+)[ \t]+(\{.*\})[ \t]*$/gm)) {
+    try { found[m[1]] = JSON.parse(m[2]); } catch { /* skip bad line */ }
+  }
+
+  return found;
+}
+
+function readArray(text, name) {
+  if (typeof name !== 'string' || !validName(name))
+    throw new Error('Bad array name in metadata.');
+
+  const m = text.match(new RegExp(
+    '\\b' + name + '\\s*(?:\\[[^\\]]*\\])?\\s*=\\s*\\{([^}]*)\\}'));
+
+  if (!m) throw new Error(`Array "${name}" not found.`);
+
+  const body = m[1].replace(/\/\/.*$/gm, '');
+
+  return (body.match(/0b[01]+|0x[0-9a-fA-F]+|\d+/g) || []).map(t =>
+    t.startsWith('0b') ? parseInt(t.slice(2), 2) : Number(t));
+}
+
+function clampMapToTiles() {
+  mapData = mapData.map(v => v < tiles.length ? v : 0);
+
+  brushes.forEach(b => {
+    b.slots = b.slots.map(v => v !== null && v >= tiles.length ? null : v);
+  });
+
+  if (selectedMapTile >= tiles.length) selectedMapTile = 0;
+}
+
+function importAnimation(meta, text) {
+  const w = meta.w | 0, h = meta.h | 0, n = meta.frames | 0;
+
+  if (w < 1 || h < 1 || w > 128 || h > 128 || n < 1)
+    throw new Error('Bad animation metadata.');
+
+  const bytes = readArray(text, meta.name);
+  const bpr = Math.ceil(w / 8);
+
+  if (bytes.length !== n * h * bpr)
+    throw new Error('Animation data does not match its metadata.');
+
+  stop();
+  width = w;
+  height = h;
+  frames = [];
+
+  for (let f = 0; f < n; f++) {
+    const frame = new Uint8Array(w * h);
+
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++)
+        frame[y * w + x] =
+          (bytes[(f * h + y) * bpr + (x >> 3)] >> (7 - (x & 7))) & 1;
+
+    frames.push(frame);
+  }
+
+  current = 0;
+  $('width').value = w;
+  $('height').value = h;
+  $('arrayName').value = meta.name;
+  if (meta.fps) $('fps').value = meta.fps;
+  renderAnimation();
+}
+
+function importTiles(meta, text) {
+  const size = meta.size | 0;
+
+  if (size < 8 || size > 64 || size % 8)
+    throw new Error('Bad tile metadata.');
+
+  const bytes = readArray(text, meta.name);
+  const per = size * size / 8;
+  const count = bytes.length / per;
+  const names = Array.isArray(meta.names) ? meta.names : [];
+
+  if (!Number.isInteger(count) || count < 1)
+    throw new Error('Tile data does not match its metadata.');
+
+  const list = [];
+
+  for (let t = 0; t < count; t++) {
+    const data = new Uint8Array(size * size);
+
+    for (let y = 0; y < size; y++)
+      for (let x = 0; x < size; x++)
+        data[y * size + x] =
+          (bytes[t * per + y * (size / 8) + (x >> 3)] >> (7 - (x & 7))) & 1;
+
+    list.push({
+      name: t === 0 ? 'EMPTY' : String(names[t] || 'TILE' + t),
+      data
+    });
+  }
+
+  tiles = list;
+  tileSize = size;
+
+  $('tileSize').value = size;
+  $('tileSizeInfo').textContent = `${size} × ${size} pixels`;
+  $('tileArrayName').value = meta.name;
+
+  clampMapToTiles();
+  selectTile(Math.min(1, tiles.length - 1));
+}
+
+function importMap(meta, text) {
+  const w = meta.w | 0, h = meta.h | 0;
+
+  if (w < 1 || h < 1 || w > 128 || h > 128)
+    throw new Error('Bad map metadata.');
+
+  const cells = readArray(text, meta.name);
+
+  if (cells.length !== w * h)
+    throw new Error('Map data does not match its metadata.');
+
+  mapWidth = w;
+  mapHeight = h;
+  mapData = Uint8Array.from(cells);
+
+  if (Array.isArray(meta.brushes)) {
+    brushes = meta.brushes.map(b => ({
+      name: String(b.name),
+      slots: SLOT_NAMES.map((_, k) =>
+        Number.isInteger(b.slots && b.slots[k]) ? b.slots[k] : null)
+    }));
+
+    activeBrush = brushes.length ? 0 : -1;
+    brushMode = false;
+  }
+
+  if (typeof meta.edge === 'boolean') $('edgeSolid').checked = meta.edge;
+
+  $('mapWidth').value = w;
+  $('mapHeight').value = h;
+  $('mapArrayName').value = meta.name;
+
+  clampMapToTiles();
+  renderMapPalette();
+  renderMap();
+}
+
+function importText(text) {
+  const meta = readMeta(text);
+  const done = [];
+
+  try {
+    if (meta.tiles) { importTiles(meta.tiles, text); done.push('tiles'); }
+    if (meta.map) { importMap(meta.map, text); done.push('map'); }
+    if (meta.animation) { importAnimation(meta.animation, text); done.push('animation'); }
+    if (!done.length) return 'No // @abm metadata line found in this text.';
+    return 'Imported ' + done.join(', ') + '.';
+  } catch (err) {
+    return 'Import failed: ' + err.message +
+      (done.length ? ' (already imported: ' + done.join(', ') + ')' : '');
+  }
+}
+
+function wireImport(button, file, area, status) {
+  $(button).onclick = () => {
+    $(status).textContent = importText($(area).value);
+  };
+
+  $(file).onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+
+    const text = await f.text();
+    $(area).value = text;
+    $(status).textContent = importText(text);
+    e.target.value = '';
+  };
+}
+
+wireImport('importAnim', 'openAnim', 'output', 'status');
+wireImport('importTiles', 'openTiles', 'tileOutput', 'tileStatus');
+wireImport('importMap', 'openMap', 'mapOutput', 'mapExportStatus');
+
+window.addEventListener('resize', () => {
+  clearTimeout(window.__abmResize);
+  window.__abmResize = setTimeout(() => {
+    renderAnimation();
+    renderTileGrid();
+  }, 150);
+});
+
+// ---- MIDI file parser and synth preview ----
+
+let midiSong = null;
+let midiAudio = null;
+let midiSources = new Set();
+let midiLoopTimer = null;
+let midiPlaybackToken = 0;
+
+const mSay = text => { $('mStatus').textContent = text; };
+const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.trunc(Number(v)) || 0));
+
+function parseMidi(buffer) {
+  const d = new DataView(buffer);
+  let p = 0;
+  let order = 0;
+  const ensure = (pos, len, end = d.byteLength) => {
+    if (pos < 0 || len < 0 || pos + len > end) throw new Error('Truncated MIDI file.');
+  };
+  const readText = (pos, len) => {
+    ensure(pos, len);
+    let out = '';
+    for (let i = 0; i < len; i++) out += String.fromCharCode(d.getUint8(pos + i));
+    return out;
+  };
+
+  if (d.byteLength < 14 || readText(0, 4) !== 'MThd') throw new Error('Not a MIDI file.');
+  const headerLength = d.getUint32(4);
+  ensure(8, headerLength);
+  if (headerLength < 6) throw new Error('Invalid MIDI header.');
+  const format = d.getUint16(8);
+  const trackCount = d.getUint16(10);
+  const division = d.getUint16(12);
+  if (format > 1) throw new Error('MIDI format 2 (independent sequences) is not supported.');
+  if (trackCount < 1 || !division) throw new Error('Invalid MIDI timing or track count.');
+
+  const ppqn = !(division & 0x8000);
+  const ticksPerQuarter = division & 0x7fff;
+  const fpsCode = (division >> 8) & 0xff;
+  const ticksPerFrame = division & 0xff;
+  if (ppqn && !ticksPerQuarter) throw new Error('Invalid MIDI ticks-per-quarter value.');
+  if (!ppqn && (!ticksPerFrame || ![24, 25, 29, 30].includes(256 - fpsCode)))
+    throw new Error('Invalid SMPTE MIDI time division.');
+
+  p = 8 + headerLength;
+  const events = [];
+  const tempos = [];
+  let maxTick = 0;
+
+  for (let track = 0; track < trackCount; track++) {
+    ensure(p, 8);
+    const tag = readText(p, 4);
+    const length = d.getUint32(p + 4);
+    p += 8;
+    const end = p + length;
+    ensure(p, length);
+    if (tag !== 'MTrk') { p = end; continue; }
+
+    let tick = 0;
+    let runningStatus = 0;
+    const readByte = () => {
+      ensure(p, 1, end);
+      return d.getUint8(p++);
+    };
+    const readVlq = () => {
+      let value = 0;
+      for (let i = 0; i < 4; i++) {
+        const byte = readByte();
+        value = (value << 7) | (byte & 0x7f);
+        if (!(byte & 0x80)) return value;
+      }
+      throw new Error('Invalid MIDI variable-length quantity.');
+    };
+
+    while (p < end) {
+      tick += readVlq();
+      let status = d.getUint8(p);
+      if (status & 0x80) {
+        p++;
+        if (status < 0xf0) runningStatus = status;
+        else if (status < 0xf8) runningStatus = 0;
+      } else {
+        status = runningStatus;
+        if (!status) throw new Error('Invalid MIDI running status.');
+      }
+
+      if (status === 0xff) {
+        const type = readByte();
+        const size = readVlq();
+        ensure(p, size, end);
+        if (type === 0x51 && size === 3) {
+          const us = (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2);
+          if (!us) throw new Error('Invalid zero-length MIDI tempo.');
+          tempos.push({ tick, order: order++, us });
+        } else {
+          order++;
+        }
+        p += size;
+        if (type === 0x2f) { p = end; break; }
+        continue;
+      }
+
+      if (status === 0xf0 || status === 0xf7) {
+        const size = readVlq();
+        ensure(p, size, end);
+        p += size;
+        order++;
+        continue;
+      }
+
+      if (status >= 0xf8) { order++; continue; }
+
+      if (status >= 0xf0) {
+        const commonDataBytes = { 0xf1: 1, 0xf2: 2, 0xf3: 1, 0xf6: 0 }[status];
+        if (commonDataBytes === undefined) throw new Error('Unsupported MIDI system event.');
+        ensure(p, commonDataBytes, end);
+        p += commonDataBytes;
+        order++;
+        continue;
+      }
+
+      const kind = status & 0xf0;
+      const channel = status & 0x0f;
+      const pitch = readByte();
+      const value = kind === 0xc0 || kind === 0xd0 ? 0 : readByte();
+      if (pitch & 0x80 || value & 0x80) throw new Error('Invalid MIDI channel event.');
+      if (kind === 0x80 || kind === 0x90) {
+        events.push({ tick, order, track, channel, pitch, velocity: value, on: kind === 0x90 && value > 0 });
+      }
+      order++;
+    }
+    maxTick = Math.max(maxTick, tick);
+    p = end;
+  }
+
+  const tempoSegments = [{ tick: 0, sec: 0, us: 500000 }];
+  if (ppqn) {
+    tempos.sort((a, b) => a.tick - b.tick || a.order - b.order);
+    for (const tempo of tempos) {
+      const prev = tempoSegments[tempoSegments.length - 1];
+      if (tempo.tick === prev.tick) prev.us = tempo.us;
+      else {
+        const sec = prev.sec + (tempo.tick - prev.tick) * prev.us / 1e6 / ticksPerQuarter;
+        tempoSegments.push({ tick: tempo.tick, sec, us: tempo.us });
+      }
+    }
+  }
+
+  const toSeconds = tick => {
+    if (!ppqn) {
+      const fps = 256 - fpsCode;
+      const framesPerSecond = fps === 29 ? 30000 / 1001 : fps;
+      return tick / (framesPerSecond * ticksPerFrame);
+    }
+    let lo = 0, hi = tempoSegments.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (tempoSegments[mid].tick <= tick) lo = mid;
+      else hi = mid - 1;
+    }
+    const seg = tempoSegments[lo];
+    return seg.sec + (tick - seg.tick) * seg.us / 1e6 / ticksPerQuarter;
+  };
+
+  events.sort((a, b) => a.tick - b.tick || a.order - b.order);
+  const openNotes = new Map();
+  const notes = [];
+  for (const event of events) {
+    const key = event.channel * 128 + event.pitch;
+    if (event.on) {
+      if (!openNotes.has(key)) openNotes.set(key, []);
+      openNotes.get(key).push(event);
+    } else {
+      const pending = openNotes.get(key);
+      if (!pending || !pending.length) continue;
+      const start = pending.shift();
+      notes.push({
+        start: toSeconds(start.tick), end: toSeconds(event.tick),
+        pitch: start.pitch, velocity: start.velocity,
+        channel: start.channel, track: start.track
+      });
+      if (!pending.length) openNotes.delete(key);
+    }
+  }
+  for (const pending of openNotes.values()) {
+    for (const start of pending) notes.push({
+      start: toSeconds(start.tick), end: toSeconds(maxTick),
+      pitch: start.pitch, velocity: start.velocity,
+      channel: start.channel, track: start.track
+    });
+  }
+  notes.sort((a, b) => a.start - b.start || a.channel - b.channel || a.pitch - b.pitch);
+
+  return {
+    notes, duration: toSeconds(maxTick), tracks: trackCount,
+    bpm: 60e6 / tempoSegments[0].us, tempoChanges: tempoSegments.length - 1,
+    ticksPerQuarter, ppqn
+  };
+}
+
+function renderMidiNotes() {
+  const table = $('midiNotes');
+  table.replaceChildren();
+  if (!midiSong) {
+    $('midiNoteCount').textContent = 'Load a MIDI to edit its notes.';
+    return;
+  }
+
+  const head = el('tr', {}, ...['#', 'Start (s)', 'Duration (s)', 'MIDI pitch', 'Velocity', 'Channel', ''].map(
+    text => el('th', { textContent: text })));
+  table.append(head);
+  const fragment = document.createDocumentFragment();
+  midiSong.notes.forEach((note, index) => {
+    const start = el('input', { type: 'number', min: 0, step: 0.001, value: note.start.toFixed(3) });
+    const duration = el('input', {
+      type: 'number', min: 0.001, step: 0.001, value: Math.max(0.001, note.end - note.start).toFixed(3)
+    });
+    const pitch = el('input', { type: 'number', min: 0, max: 127, step: 1, value: note.pitch });
+    const velocity = el('input', { type: 'number', min: 0, max: 127, step: 1, value: note.velocity });
+    const channel = el('input', { type: 'number', min: 1, max: 16, step: 1, value: note.channel + 1 });
+    const remove = el('button', { type: 'button', className: 'midi-note-delete', textContent: 'Remove', title: 'Remove this note' });
+    const tr = el('tr', {}, el('td', { textContent: String(index + 1) }));
+    for (const input of [start, duration, pitch, velocity, channel])
+      tr.append(el('td', {}, input));
+    tr.append(el('td', {}, remove));
+    fragment.append(tr);
+
+    const commit = () => {
+      const newStart = Number(start.value);
+      const newDuration = Number(duration.value);
+      const newPitch = Number(pitch.value);
+      const newVelocity = Number(velocity.value);
+      const newChannel = Number(channel.value);
+      if (!Number.isFinite(newStart) || newStart < 0 ||
+          !Number.isFinite(newDuration) || newDuration <= 0 ||
+          !Number.isInteger(newPitch) || newPitch < 0 || newPitch > 127 ||
+          !Number.isInteger(newVelocity) || newVelocity < 0 || newVelocity > 127 ||
+          !Number.isInteger(newChannel) || newChannel < 1 || newChannel > 16) {
+        mSay('Invalid note. Start/duration must be positive times; pitch, velocity and channel must be in range.');
+        return;
+      }
+      stopMidi();
+      note.start = newStart;
+      note.end = newStart + newDuration;
+      note.pitch = newPitch;
+      note.velocity = newVelocity;
+      note.channel = newChannel - 1;
+      midiSong.notes.sort((a, b) => a.start - b.start || a.channel - b.channel || a.pitch - b.pitch);
+      midiSong.duration = Math.max(midiSong.duration, ...midiSong.notes.map(n => n.end));
+      $('midiStart').max = midiSong.duration.toFixed(2);
+      $('mOutput').value = '';
+      $('mExportStatus').textContent = '';
+      renderMidiNotes();
+      mSay(`Updated MIDI note ${index + 1}.`);
+    };
+    [start, duration, pitch, velocity, channel].forEach(input => { input.onchange = commit; });
+    remove.onclick = () => {
+      stopMidi();
+      midiSong.notes.splice(midiSong.notes.indexOf(note), 1);
+      $('mOutput').value = '';
+      $('mExportStatus').textContent = '';
+      renderMidiNotes();
+      mSay(`Removed a note. ${midiSong.notes.length} notes remain.`);
+    };
+  });
+  table.append(fragment);
+  $('midiNoteCount').textContent = `${midiSong.notes.length} notes · edit start, length, pitch, velocity or channel`;
+}
+
+$('midiAddNote').onclick = () => {
+  if (!midiSong) return;
+  stopMidi();
+  const start = midiSong.duration;
+  midiSong.notes.push({
+    start, end: start + 0.25, pitch: 60, velocity: 96, channel: 0, track: 0
+  });
+  midiSong.duration = start + 0.25;
+  $('midiStart').max = midiSong.duration.toFixed(2);
+  $('mOutput').value = '';
+  $('mExportStatus').textContent = '';
+  renderMidiNotes();
+  mSay(`Added a C4 note at ${start.toFixed(3)} seconds.`);
+};
+
+function exportMidiForUnilang(song) {
+  const rawName = $('mPrefix').value.trim();
+  if (!validName(rawName)) throw new Error('Name prefix must be a valid C identifier.');
+
+  const offset = Math.max(0, Number($('midiStart').value) || 0);
+  const basePitch = Number($('midiBasePitch').value);
+  if (!Number.isInteger(basePitch) || basePitch < 0 || basePitch > 127)
+    throw new Error('Unilang note 0 base pitch must be an integer from 0 to 127.');
+  const speed = clampInt(Math.round(1800 / song.bpm), 1, 255);
+  const stepSec = speed / 120;
+  const notes = song.notes
+    .filter(n => n.end > offset && n.velocity > 0)
+    .map(n => {
+      const start = Math.max(0, n.start - offset);
+      const end = n.end - offset;
+      const startStep = Math.round(start / stepSec);
+      return {
+        ...n, start, end, startStep,
+        endStep: Math.max(startStep + 1, Math.round(end / stepSec))
+      };
+    });
+  if (!notes.length) throw new Error('No MIDI notes remain after the selected start time.');
+
+  const outOfRangeNotes = notes.filter(n => n.pitch < basePitch || n.pitch > basePitch + 63);
+  const exportableNotes = notes.filter(n => n.pitch >= basePitch && n.pitch <= basePitch + 63);
+  if (!exportableNotes.length)
+    throw new Error(`No notes fit the selected base pitch range (${basePitch}–${Math.min(127, basePitch + 63)}).`);
+
+  const lanes = [];
+  let droppedNotes = 0;
+  for (const note of exportableNotes) {
+    let lane = lanes.find(l => l.endStep <= note.startStep);
+    if (!lane) {
+      if (lanes.length < 4) {
+        lane = { endStep: 0, notes: [], note: null };
+        lanes.push(lane);
+      } else {
+        lane = lanes.reduce((lowest, candidate) =>
+          candidate.note.pitch < lowest.note.pitch ||
+          (candidate.note.pitch === lowest.note.pitch &&
+            candidate.note.velocity < lowest.note.velocity) ? candidate : lowest);
+        if (note.pitch < lane.note.pitch ||
+            (note.pitch === lane.note.pitch && note.velocity <= lane.note.velocity)) {
+          droppedNotes++;
+          continue;
+        }
+        lane.note.endStep = note.startStep;
+        lane.endStep = note.startStep;
+        droppedNotes++;
+      }
+    }
+    note.exportPitch = note.pitch - basePitch;
+    lane.notes.push(note);
+    lane.endStep = note.endStep;
+    lane.note = note;
+  }
+
+  const requestedSteps = Math.max(1, ...lanes.flatMap(l =>
+    l.notes.map(n => n.endStep)));
+  const steps = Math.min(requestedSteps, 64 * 32);
+  const patternCount = Math.ceil(steps / 32);
+  let cutNotes = exportableNotes.filter(n => n.startStep >= steps).length;
+  const waveform = clampInt($('midiWave').value, 0, 7);
+  const sfxBytes = [];
+  const patterns = [];
+  const dedupe = new Map();
+  let truncated = false;
+
+  const allocate = bytes => {
+    const key = Array.from(bytes).join(',');
+    if (dedupe.has(key)) return dedupe.get(key);
+    if (sfxBytes.length >= 64) return -1;
+    const index = sfxBytes.length;
+    sfxBytes.push(bytes);
+    dedupe.set(key, index);
+    return index;
+  };
+
+  for (let patternIndex = 0; patternIndex < patternCount && !truncated; patternIndex++) {
+    const pattern = [0x40, 0x40, 0x40, 0x40];
+    let hasNotes = false;
+
+    for (let channel = 0; channel < lanes.length; channel++) {
+      const bytes = new Uint8Array(68);
+      bytes[65] = speed;
+      let hasChannelNotes = false;
+      const firstStep = patternIndex * 32;
+
+      for (const note of lanes[channel].notes) {
+        const noteStart = note.startStep;
+        const noteEnd = note.endStep;
+        const from = Math.max(firstStep, noteStart);
+        const to = Math.min(firstStep + 32, noteEnd, steps);
+        if (to <= from) continue;
+
+        const pitchField = note.exportPitch;
+        const volume = Math.max(1, Math.min(7, Math.round(note.velocity / 127 * 7)));
+        const word = pitchField | (waveform << 6) | (volume << 9);
+
+        for (let absoluteStep = from; absoluteStep < to; absoluteStep++) {
+          const index = absoluteStep - firstStep;
+          bytes[index * 2] = word & 255;
+          bytes[index * 2 + 1] = word >> 8;
+        }
+        hasChannelNotes = true;
+      }
+
+      if (!hasChannelNotes) continue;
+      const sfxIndex = allocate(bytes);
+      if (sfxIndex < 0) {
+        truncated = true;
+        break;
+      }
+      pattern[channel] = sfxIndex;
+      hasNotes = true;
+    }
+
+    if (truncated) break;
+    if (!hasNotes) {
+      const silent = new Uint8Array(68);
+      silent[65] = speed;
+      const sfxIndex = allocate(silent);
+      if (sfxIndex < 0) { truncated = true; break; }
+      pattern[0] = sfxIndex;
+    }
+    patterns.push(pattern);
+  }
+
+  if (!patterns.length) throw new Error('MIDI data could not fit in Unilang audio records.');
+  if ($('midiLoop').checked) {
+    patterns[0][0] |= 0x80;
+    patterns[patterns.length - 1][1] |= 0x80;
+  } else {
+    patterns[patterns.length - 1][2] |= 0x80;
+  }
+
+  const formatBytes = values => {
+    const lines = [];
+    for (let i = 0; i < values.length; i += 16) {
+      lines.push('    ' + Array.from(values.slice(i, i + 16),
+        value => '0x' + value.toString(16).toUpperCase().padStart(2, '0')).join(', '));
+    }
+    return lines.join(',\n');
+  };
+  const sounds = new Uint8Array(sfxBytes.length * 68);
+  sfxBytes.forEach((record, i) => sounds.set(record, i * 68));
+  const patternData = new Uint8Array(patterns.length * 4);
+  patterns.forEach((record, i) => patternData.set(record, i * 4));
+  const declarations = [
+    `const uint8_t ${rawName}_sounds[${sounds.length}] = {\n${formatBytes(sounds)}\n};`,
+    `const uint8_t ${rawName}_patterns[${patternData.length}] = {\n${formatBytes(patternData)}\n};`
+  ];
+  const loads = [
+    `    if (!audioload(0, 0, ${rawName}_sounds, sizeof(${rawName}_sounds))) return 0;`,
+    `    if (!audioload(1, 0, ${rawName}_patterns, sizeof(${rawName}_patterns))) return 0;`
+  ];
+  sfxBytes.forEach((_, i) => loads.push(`    audiosfxbasepitch(${i}, ${basePitch});`));
+  const firstPattern = 0;
+  $('mOutput').value =
+    `// Enable with flag(FLAG_AUDIO, AUDIO_ENGINE), then call ${rawName}_load() and music(${firstPattern}).\n` +
+    declarations.join('\n\n') +
+    `\n\nuint32_t ${rawName}_load(void)\n{\n${loads.join('\n')}\n    return 1;\n}`;
+
+  const warnings = [];
+  if (outOfRangeNotes.length)
+    warnings.push(`${outOfRangeNotes.length} note(s) outside selected pitch range ${basePitch}–${Math.min(127, basePitch + 63)}`);
+  if (droppedNotes) warnings.push(`${droppedNotes} note(s) dropped or shortened to favor higher notes within the 4-voice limit`);
+  if (song.tempoChanges) warnings.push('tempo changes approximated at the initial tempo');
+  if (cutNotes || requestedSteps > steps) warnings.push('song truncated to fit available audio records');
+  if (truncated) warnings.push('export stopped at the 64-record limit');
+  $('mExportStatus').textContent =
+    `Generated ${sfxBytes.length} sound records and ${patterns.length} patterns at ${speed} ticks/step` +
+    (warnings.length ? '. Limits: ' + warnings.join('; ') + '.' : '.');
+  return { sfx: sfxBytes.length, patterns: patterns.length, warnings };
+}
+
+async function ensureMidiAudio() {
+  if (midiAudio) {
+    if (midiAudio.ctx.state === 'suspended') await midiAudio.ctx.resume();
+    return midiAudio;
+  }
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) throw new Error('Web Audio is not available in this browser.');
+  const ctx = new AudioContextClass();
+  const master = ctx.createGain();
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -12;
+  limiter.knee.value = 12;
+  limiter.ratio.value = 6;
+  master.gain.value = Number($('mVol').value) / 100 * 0.35;
+  master.connect(limiter);
+  limiter.connect(ctx.destination);
+  midiAudio = { ctx, master };
+  await ctx.resume();
+  return midiAudio;
+}
+
+function stopMidi() {
+  midiPlaybackToken++;
+  clearTimeout(midiLoopTimer);
+  midiLoopTimer = null;
+  if (midiAudio) {
+    for (const source of midiSources) {
+      try { source.stop(); } catch (err) {
+        if (err.name !== 'InvalidStateError') throw err;
+      }
+    }
+  }
+  midiSources.clear();
+  mSay('Stopped.');
+}
+
+function scheduleMidiCycle(token, offset) {
+  const song = midiSong;
+  const audio = midiAudio;
+  const duration = Math.max(0, song.duration - offset);
+  const startAt = audio.ctx.currentTime + 0.05;
+  const wave = clampInt($('midiWave').value, 0, 7);
+  const waveform = ['triangle', 'sawtooth', 'sawtooth', 'square', 'square', 'triangle', 'square', 'triangle'][wave];
+  let scheduled = 0;
+
+  for (const note of song.notes) {
+    const start = Math.max(note.start, offset);
+    const end = Math.min(note.end, song.duration);
+    if (end <= start) continue;
+
+    const when = startAt + start - offset;
+    const offAt = startAt + end - offset;
+    const osc = audio.ctx.createOscillator();
+    const gain = audio.ctx.createGain();
+    osc.type = waveform;
+    osc.frequency.setValueAtTime(440 * Math.pow(2, (note.pitch - 69) / 12), when);
+    const peak = note.velocity / 127 * 0.22;
+    const attackEnd = Math.min(when + 0.005, offAt);
+    const releaseStart = Math.max(attackEnd, offAt - 0.012);
+    gain.gain.setValueAtTime(0, when);
+    gain.gain.linearRampToValueAtTime(peak, attackEnd);
+    gain.gain.setValueAtTime(peak, releaseStart);
+    gain.gain.linearRampToValueAtTime(0, offAt);
+    osc.connect(gain);
+    gain.connect(audio.master);
+    osc.onended = () => {
+      midiSources.delete(osc);
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(when);
+    osc.stop(offAt + 0.002);
+    midiSources.add(osc);
+    scheduled++;
+  }
+
+  if (!scheduled) {
+    mSay('No notes occur after the selected start time.');
+    return;
+  }
+
+  mSay(`Playing ${song.notes.length} MIDI notes (${duration.toFixed(1)} s).`);
+  midiLoopTimer = setTimeout(() => {
+    if (token !== midiPlaybackToken) return;
+    if ($('midiLoop').checked) scheduleMidiCycle(token, offset);
+    else mSay('Playback finished.');
+  }, Math.max(0, duration * 1000) + 100);
+}
+
+async function playMidi() {
+  if (!midiSong) { mSay('Load a MIDI file first.'); return; }
+  try {
+    const audio = await ensureMidiAudio();
+    stopMidi();
+    const offset = Math.max(0, Number($('midiStart').value) || 0);
+    if (offset >= midiSong.duration) {
+      mSay(`Start time must be before the end of the MIDI (${midiSong.duration.toFixed(1)} s).`);
+      return;
+    }
+    const token = midiPlaybackToken;
+    scheduleMidiCycle(token, offset);
+  } catch (err) {
+    mSay('Audio error: ' + err.message);
+  }
+}
+
+$('midiFile').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const song = parseMidi(await file.arrayBuffer());
+    if (!song.notes.length) throw new Error('The MIDI contains no note events.');
+    stopMidi();
+    midiSong = song;
+    $('mPlayMidi').disabled = false;
+    $('midiAddNote').disabled = false;
+    $('mExport').disabled = false;
+    $('midiStart').max = song.duration.toFixed(2);
+    $('midiStart').value = '0';
+    $('mOutput').value = '';
+    $('mExportStatus').textContent = '';
+    renderMidiNotes();
+    const channels = new Set(song.notes.map(note => note.channel)).size;
+    mSay(`Loaded ${file.name}: ${song.notes.length} notes, ${channels} channels, ${song.duration.toFixed(1)} s. Instruments use the selected synth waveform.`);
+  } catch (err) {
+    mSay('MIDI error: ' + err.message);
+  }
+};
+
+$('mPlayMidi').disabled = true;
+$('midiAddNote').disabled = true;
+$('mPlayMidi').onclick = playMidi;
+$('mStop').onclick = stopMidi;
+$('mVol').oninput = () => {
+  if (midiAudio) midiAudio.master.gain.setTargetAtTime(
+    Number($('mVol').value) / 100 * 0.35, midiAudio.ctx.currentTime, 0.02);
+};
+$('midiWave').onchange = () => {
+  if (midiSong) mSay('Waveform selected. Press Play MIDI to hear it.');
+};
+$('midiBasePitch').onchange = () => {
+  $('mOutput').value = '';
+  $('mExportStatus').textContent = '';
+};
+$('mExport').onclick = () => {
+  try {
+    const result = exportMidiForUnilang(midiSong);
+    if (result.warnings.length) mSay('Unilang export generated with limits: ' + result.warnings.join('; ') + '.');
+    else mSay('Unilang audio export generated.');
+  } catch (err) {
+    $('mExportStatus').textContent = 'Export error: ' + err.message;
+  }
+};
+$('mCopy').onclick = () => {
+  if (!$('mOutput').value && midiSong) $('mExport').click();
+  copyOutput($('mOutput'), $('mExportStatus'));
+};
+$('railPlay').onclick = playMidi;
+$('railStop').onclick = stopMidi;
+$('railMidi').onclick = () => $('midiFile').click();
+
+// ---- Help buttons (?) ----
+
+const HELP = {
+  mPlayMidi: 'Plays the loaded MIDI file using the selected synth waveform.',
+  mStop: 'Stops MIDI playback.',
+  mVol: 'Playback volume.',
+  midiFile: 'Loads a Standard MIDI File for browser-based synth playback.',
+  midiWave: 'Selects the synth waveform used for every note on the next playback.',
+  midiBasePitch: 'Sets the MIDI pitch played by Unilang note value 0 in generated code. The default 36 preserves old songs; choose a lower value to export lower notes without octave shifting.',
+  midiStart: 'Starts playback at this time in seconds without changing MIDI note pitches or timing.',
+  midiLoop: 'Repeats the MIDI file from the selected start time.',
+  eraser: 'Switches the grid editors between draw and erase mode. You can also right-click or hold Shift and drag to erase.',
+  width: 'Width of the canvas in pixels (1 to 128). Used by Create new animation.',
+  height: 'Height of the canvas in pixels (1 to 128). Used by Create new animation.',
+  resize: 'Creates a new, empty animation with the width and height above.',
+  previous: 'Goes to the previous frame.',
+  next: 'Goes to the next frame.',
+  add: 'Adds a blank frame after the current one.',
+  duplicate: 'Copies the current frame and inserts the copy after it.',
+  delete: 'Deletes the current frame.',
+  play: 'Plays the animation at the FPS below, so you can preview it.',
+  fps: 'Frames per second for the preview. Higher is faster.',
+  onion: 'How many earlier frames are shown faintly behind the current one, to help you line up movement. 0 turns it off.',
+  grid: 'Pixel editor for the current frame. Click or drag to draw; right-click or Shift and drag to erase.',
+  arrayName: 'The C array name used in the exported code.',
+  export: 'Converts all frames into a 1D C array in the output box below.',
+  copy: 'Copies the output text to the clipboard.',
+  importAnim: 'Rebuilds the animation from a previous export. Paste it into the output box (it must include its // @abm line), then press Import.',
+  openAnim: 'Loads a .h, .c, .cpp, .ino or .txt file containing a previous export into the output box.',
+  output: 'The generated code appears here. Paste a previous export here to import it.',
+  tileSize: 'Size of each tile in pixels (1 to 64). Use Apply size after changing it. Dimensions round up to multiples of 8.',
+  setTileSize: 'Applies the tile size above to all tiles.',
+  addTile: 'Creates a new empty tile at the end of the list.',
+  duplicateTile: 'Copies the selected tile into a new tile.',
+  mergeTiles: 'Merges tiles with identical pixels into one, so duplicates are removed.',
+  deleteTile: 'Deletes the selected tile.',
+  moveTileLeft: 'Moves the selected tile one place earlier in the list. Tile numbers change, so check your maps afterwards.',
+  moveTileRight: 'Moves the selected tile one place later in the list. Tile numbers change, so check your maps afterwards.',
+  tileName: 'Name used for this tile in the exported code.',
+  'tile-grid': 'Pixel editor for the selected tile. Click or drag to draw; right-click or Shift and drag to erase.',
+  tileArrayName: 'The C array name used in the exported tile code.',
+  exportTiles: 'Converts all tiles into C code in the output box below.',
+  copyTiles: 'Copies the tile output text to the clipboard.',
+  importTiles: 'Rebuilds the tiles from a previous export. Paste it into the output box (with its // @abm line), then press Import.',
+  openTiles: 'Loads a file containing a previous tile export into the output box.',
+  tileOutput: 'The generated tile code appears here. Paste a previous export here to import it.',
+  mapWidth: 'Width of the map, in tiles.',
+  mapHeight: 'Height of the map, in tiles.',
+  createMap: 'Creates a new, empty map with the width and height above. The current map is replaced.',
+  mergeTilesMap: 'Merges tiles with identical pixels into one and updates the map to match.',
+  addBrush: 'Creates an empty autotile brush. Fill its slots by selecting a tile in the palette and clicking a slot.',
+  addSquareBrush: 'Creates an autotile brush with a default square layout that you can edit.',
+  brushName: 'Name of the selected autotile brush.',
+  deleteBrush: 'Deletes the selected autotile brush.',
+  edgeSolid: 'When on, the edge of the map counts as a neighbor, so brushes close off at the border. When off, the edge counts as empty.',
+  retileMap: 'Picks the right tile for every map cell using the brushes. Use it after changing brush slots.',
+  zoom: 'Zoom level of the map editor (1 to 8).',
+  zoomOut: 'Zooms the map editor out.',
+  zoomIn: 'Zooms the map editor in.',
+  fitMap: 'Resets the zoom to the default level.',
+  fillMap: 'Fills the whole map with the selected tile.',
+  clearMap: 'Clears the whole map to EMPTY.',
+  panMode: 'When on, dragging moves the view instead of painting the map.',
+  'map-canvas': 'Map editor. Click or drag to paint with the selected tile or brush; right-click or Shift and drag to erase; scroll to move around large maps.',
+  mapArrayName: 'The C array name used in the exported map code.',
+  exportMap: 'Converts the map into C code in the output box below.',
+  copyMap: 'Copies the map output text to the clipboard.',
+  importMap: 'Rebuilds the map from a previous export. Paste it into the output box (with its // @abm line), then press Import.',
+  openMap: 'Loads a file containing a previous map export into the output box.',
+  mapOutput: 'The generated map code appears here. Paste a previous export here to import it.'
+};
+
+const HEAD_HELP = {
+  'MIDI player': 'Load and preview a MIDI file with the browser synth. MIDI note pitches, durations, overlaps, and tempo changes are retained.',
+  'Canvas': 'Sets the size of a new animation. Each frame is a grid of pixels.',
+  'Frames': 'An animation is a list of frames shown one after another. Move between them, add, duplicate or delete them here.',
+  'Editor': 'Draw the current frame pixel by pixel. Previous frames are shown faintly to help with movement.',
+  'Export': 'Turns the animation into C code for an Arduino sketch. The result appears in the output box.',
+  'Tile settings': 'Sets the size of every tile. Tiles are small pixel images that maps are built from.',
+  'Tiles': 'The list of tiles in this project. Tile 0 is EMPTY and is used for empty space on maps.',
+  'Selected tile': 'Edit the pixels and name of the tile you picked in the list.',
+  'Tile export': 'Turns all tiles into C code. The result appears in the output box.',
+  'Map dimensions': 'Sets the size of the map, measured in tiles.',
+  'Tile palette': 'Pick a tile here to paint it onto the map. Previews show the actual pixels.',
+  'Autotile brushes': 'Brushes pick the right tile for each cell automatically based on its neighbors, so you can draw shapes instead of individual tiles.',
+  'Map editor': 'Paint the level. Pick a tile or brush first, then click or drag on the map.',
+  'Map export': 'Turns the map into C code. The result appears in the output box.'
+};
+
+const helpPop = el('div', { className: 'help-pop' });
+document.body.append(helpPop);
+document.addEventListener('click', e => {
+  if (!e.target.closest('.help-pop') && !e.target.classList.contains('help-btn')) {
+    helpPop.classList.remove('show');
+  }
+});
+
+function helpButton(text) {
+  const btn = el('button', { className: 'help-btn', type: 'button', textContent: '?', title: 'How this works' });
+  btn.onclick = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    helpPop.textContent = text;
+    const r = btn.getBoundingClientRect();
+    helpPop.style.left = Math.max(8, Math.min(window.scrollX + r.left, window.scrollX + innerWidth - 300)) + 'px';
+    helpPop.style.top = (window.scrollY + r.bottom + 6) + 'px';
+    helpPop.classList.add('show');
+  };
+  return btn;
+}
+
+Object.entries(HELP).forEach(([id, text]) => {
+  const node = document.getElementById(id);
+  if (!node) return;
+  const host = node.closest('label') || node;
+  host.after(helpButton(text));
+});
+
+document.querySelectorAll('.page h3').forEach(h => {
+  const title = h.textContent.trim();
+  const key = Object.keys(HEAD_HELP).find(k => title.startsWith(k));
+  if (key) h.append(' ', helpButton(HEAD_HELP[key]));
+});
+
+// ---- Side rails proxy to the real controls ----
+$('railMode').onclick = () => $('eraser').click();
+
 // INITIALIZE
 
 createAnimation();
@@ -1645,6 +2774,158 @@ renderMapPalette();
 renderMap();
 
 })();
+
+// ---- Undo / redo and autosave ----
+const UNDO_LIMIT = 100;
+const undoStack = [], redoStack = [];
+let lastSerial = null, savedSerial = null;
+const SAVE_KEY = 'abm-autosave';
+
+function snapshotState() {
+  return {
+    width, height, frames, current, tileSize, tiles, selectedTile,
+    mapWidth, mapHeight, mapData, brushes, activeBrush, selectedMapTile
+  };
+}
+
+const serialize = () => JSON.stringify(snapshotState(),
+  (k, v) => (v instanceof Uint8Array ? { __u8: Array.from(v) } : v));
+
+function applyState(text) {
+  const s = JSON.parse(text, (k, v) => (v && typeof v === 'object' && '__u8' in v ? Uint8Array.from(v.__u8) : v));
+  width = s.width; height = s.height; frames = s.frames; current = s.current;
+  tileSize = s.tileSize; tiles = s.tiles; selectedTile = s.selectedTile;
+  mapWidth = s.mapWidth; mapHeight = s.mapHeight; mapData = s.mapData;
+  brushes = s.brushes; activeBrush = s.activeBrush; selectedMapTile = s.selectedMapTile;
+  $('width').value = width; $('height').value = height;
+  $('mapWidth').value = mapWidth; $('mapHeight').value = mapHeight;
+  $('tileSize').value = tileSize;
+  renderAnimation();
+  renderTileList();
+  renderTileGrid();
+  renderMapPalette();
+  renderBrushes();
+  renderMap();
+}
+
+// Records the state before each new action. Each pointer press, key press
+// and committed change is one undo step, so a whole drag is one step.
+function checkpoint() {
+  const cur = serialize();
+  if (lastSerial === null) { lastSerial = cur; return; }
+  if (cur !== lastSerial) {
+    undoStack.push(lastSerial);
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+    redoStack.length = 0;
+    lastSerial = cur;
+  }
+}
+
+function undo() {
+  checkpoint();
+  if (!undoStack.length) return;
+  redoStack.push(lastSerial);
+  lastSerial = undoStack.pop();
+  applyState(lastSerial);
+}
+
+function redo() {
+  checkpoint();
+  if (!redoStack.length) return;
+  undoStack.push(lastSerial);
+  lastSerial = redoStack.pop();
+  applyState(lastSerial);
+}
+
+['pointerdown', 'keydown'].forEach(t =>
+  document.addEventListener(t, () => checkpoint(), true));
+document.addEventListener('change', () => checkpoint(), true);
+
+document.addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input, textarea, select')) return;
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+});
+
+$('railUndo').onclick = undo;
+$('railRedo').onclick = redo;
+
+function autosave() {
+  const cur = serialize();
+  if (cur === savedSerial) return;
+  try {
+    localStorage.setItem(SAVE_KEY, cur);
+    savedSerial = cur;
+    $('saveStatus').textContent = 'Autosaved ' + new Date().toLocaleTimeString();
+  } catch (err) {
+    $('saveStatus').textContent = 'Autosave failed (storage full?)';
+  }
+}
+setInterval(() => { if (!skipSave) autosave(); }, 2000);
+window.addEventListener('beforeunload', () => { if (!skipSave) autosave(); });
+
+let saved = null;
+try { saved = localStorage.getItem(SAVE_KEY); } catch (err) { saved = null; }
+if (saved && confirm('Restore your last autosaved session?')) {
+  try { applyState(saved); } catch (err) { alert('Could not restore the autosave: ' + err.message); }
+}
+lastSerial = serialize();
+savedSerial = lastSerial;
+
+// ---- Project files (.abm) ----
+let skipSave = false;
+const PROJECT_FORMAT = 'abm-project';
+const projOpen = el('input', { type: 'file', accept: '.abm,.json', hidden: true });
+document.body.append(projOpen);
+
+$('railSave').onclick = () => {
+  const n = prompt('Project name', 'project');
+  if (n === null) return;
+  const name = n.trim() || 'project';
+  const file = {
+    format: PROJECT_FORMAT,
+    version: 1,
+    name,
+    savedAt: new Date().toISOString(),
+    data: serialize()
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' }));
+  const a = el('a', { href: url, download: name + '.abm' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('saveStatus').textContent = 'Saved ' + name + '.abm';
+};
+
+$('railOpen').onclick = () => projOpen.click();
+projOpen.onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const obj = JSON.parse(await f.text());
+    if (obj.format !== PROJECT_FORMAT || typeof obj.data !== 'string') {
+      throw new Error('this is not an ABM project file');
+    }
+    checkpoint();
+    applyState(obj.data);
+    checkpoint();
+    autosave();
+    $('saveStatus').textContent = 'Opened ' + (obj.name || f.name);
+  } catch (err) {
+    alert('Could not open project: ' + err.message);
+  }
+};
+
+$('railNew').onclick = () => {
+  if (!confirm('Start a new project? Save your file first if you want to keep this work.')) return;
+  skipSave = true;
+  try { localStorage.removeItem(SAVE_KEY); } catch (err) {}
+  location.reload();
+};
 </script>
 </body>
 </html>
