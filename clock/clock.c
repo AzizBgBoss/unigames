@@ -3,27 +3,25 @@
 // Keys: UP/DOWN select row, LEFT/RIGHT change value, A toggles ON/OFF rows
 //       START opens settings (START or B closes and saves)
 //       While ringing: A = snooze, B = discard
+//       SELECT switches between the clock and the pomodoro timer
+//       Pomodoro: START run/pause, A skip phase, B reset phase, UP opens its settings
+//                 (UP/DOWN select row, LEFT/RIGHT change value, START or B closes and saves)
 //
 // Save file (.uls): alarm, settings, and the clock time at the last save.
 // WiFi: if isflagsupported(15, 1), the clock fetches UTC unix time over plain
 // HTTP at boot. TZ_ADD is the seconds to add to UTC for your zone
 // (UTC-5 = 68400, UTC+1 = 3600). If the fetch fails, the saved time is kept.
 
-#define KEY_UP    1
-#define KEY_DOWN  2
-#define KEY_LEFT  4
-#define KEY_RIGHT 8
-#define KEY_A     16
-#define KEY_B     32
-#define KEY_START 128
-
 #define M_CLOCK    0
 #define M_SETTINGS 1
 #define M_RINGING  2
+#define M_POMO     3
+#define M_PSET     4
 
 #define NSTARS 24
 #define NROWS  12
-#define CFG_LEN 8
+#define CFG_LEN 13
+#define P_ROWS  5
 
 #define TZ_ADD 0          // seconds added to UTC (use 86400 - offset for west of UTC)
 
@@ -64,6 +62,25 @@ uint32_t shoot_x = 0;
 uint32_t shoot_y = 0;
 
 uint8_t cfg[CFG_LEN];  // [0] alarm h, [1] alarm m, [2] opt, [3] snooze, [4..7] clock secs (big-endian)
+                       // [8] work min, [9] short min, [10] long min, [11] rounds, [12] auto next
+
+// ---- pomodoro state ----
+uint32_t view = M_CLOCK;   // screen to return to after the alarm rings
+uint32_t p_work = 25;
+uint32_t p_short = 5;
+uint32_t p_long = 15;
+uint32_t p_rounds = 4;
+uint32_t p_auto = 1;       // start the next phase automatically
+uint32_t p_phase = 0;      // 0 work, 1 short break, 2 long break
+uint32_t p_round = 0;      // work sessions finished in this cycle
+uint32_t p_run = 0;
+uint32_t p_fresh = 1;      // phase not started yet (uses the live setting length)
+uint32_t p_end = 0;        // gettime() when the phase ends (while running)
+uint32_t p_left = 0;       // ms left (while paused)
+uint32_t p_psel = 0;
+uint32_t p_beeps = 0;
+uint32_t p_beep_t = 0;
+uint32_t p_bfreq = 880;
 
 // ---- WiFi time sync state ----
 char sync_url[] = "http://worldtimeapi.org/api/timezone/Etc/UTC";
@@ -358,6 +375,139 @@ void toggle(uint32_t bit) {
     opt = opt ^ (1 << bit);
 }
 
+// ---- pomodoro ----
+uint32_t p_len(uint32_t phase) {
+    if (phase == 0) return p_work * 60000;
+    if (phase == 1) return p_short * 60000;
+    return p_long * 60000;
+}
+
+uint32_t p_rem(uint32_t now) {
+    if (p_run) {
+        if (now >= p_end) return 0;
+        return p_end - now;
+    }
+    if (p_fresh) return p_len(p_phase);
+    return p_left;
+}
+
+void p_start(uint32_t now) {
+    p_end = now + p_rem(now);
+    p_run = 1;
+    p_fresh = 0;
+}
+
+void p_pause(uint32_t now) {
+    p_left = p_rem(now);
+    p_run = 0;
+}
+
+void p_next(uint32_t now) {
+    if (p_phase == 0) {
+        p_round = p_round + 1;
+        if (p_round >= p_rounds) p_phase = 2;
+        else p_phase = 1;
+    } else {
+        if (p_phase == 2) p_round = 0;
+        p_phase = 0;
+    }
+    p_run = 0;
+    p_fresh = 1;
+    if (p_auto) p_start(now);
+}
+
+uint32_t p_step(uint32_t v, uint32_t dir, uint32_t lo, uint32_t hi) {
+    if (dir) {
+        if (v >= hi) return lo;
+        return v + 1;
+    }
+    if (v <= lo) return hi;
+    return v - 1;
+}
+
+void p_adjust(uint32_t dir) {
+    if (p_psel == 0) p_work = p_step(p_work, dir, 1, 99);
+    else if (p_psel == 1) p_short = p_step(p_short, dir, 1, 30);
+    else if (p_psel == 2) p_long = p_step(p_long, dir, 1, 60);
+    else if (p_psel == 3) p_rounds = p_step(p_rounds, dir, 2, 8);
+    else p_auto = p_auto ^ 1;
+}
+
+// big MM:SS, same geometry as the big clock digits
+void draw_timer(uint32_t m, uint32_t s, uint32_t y, uint32_t c, uint32_t blink) {
+    seg_digit(m / 10, 8, y, 20, 34, 4, c);
+    seg_digit(m % 10, 34, y, 20, 34, 4, c);
+    if (blink) {
+        fillrect(63, y + 11, 4, 4, c);
+        fillrect(63, y + 22, 4, 4, c);
+    }
+    seg_digit(s / 10, 72, y, 20, 34, 4, c);
+    seg_digit(s % 10, 98, y, 20, 34, 4, c);
+}
+
+void draw_pomo(uint32_t secs, uint32_t now, uint32_t fg, uint32_t bg) {
+    // small real-time clock, top right
+    draw_hm(disp_hour(secs / 3600), (secs / 60) % 60, 92, 1, 0, fg, frame % 30 < 20);
+
+    if (p_phase == 0) drawstring("WORK", 2, 1, fg);
+    else if (p_phase == 1) drawstring("BREAK", 2, 1, fg);
+    else drawstring("LONG BREAK", 2, 1, fg);
+
+    // one box per round, filled when done
+    uint32_t i = 0;
+    while (i < p_rounds) {
+        uint32_t x = 2 + i * 7;
+        fillrect(x, 9, 5, 4, fg);
+        if (i >= p_round) fillrect(x + 1, 10, 3, 2, bg);
+        i++;
+    }
+
+    uint32_t total = p_len(p_phase);
+    uint32_t r = p_rem(now);
+    if (r > total) r = total;
+    uint32_t t = (r + 999) / 1000;
+    uint32_t blink = 1;
+    if (p_run) blink = frame % 30 < 20;
+    draw_timer(t / 60, t % 60, 15, fg, blink);
+
+    // progress bar
+    uint32_t w = (total - r) * 120 / total;
+    fillrect(3, 51, 122, 5, fg);
+    fillrect(4, 52, 120, 3, bg);
+    if (w) fillrect(4, 52, w, 3, fg);
+
+    if (p_run) drawstring("ST:PAUSE A:SKIP", 2, 57, fg);
+    else drawstring("ST:RUN A:SKIP", 2, 57, fg);
+}
+
+void p_label(uint32_t idx, uint32_t x, uint32_t y, uint32_t c) {
+    if (idx == 0) drawstring("WORK MIN", x, y, c);
+    else if (idx == 1) drawstring("SHORT MIN", x, y, c);
+    else if (idx == 2) drawstring("LONG MIN", x, y, c);
+    else if (idx == 3) drawstring("ROUNDS", x, y, c);
+    else drawstring("AUTO NEXT", x, y, c);
+}
+
+void draw_pset(uint32_t fg, uint32_t bg) {
+    uint32_t r = 0;
+    while (r < P_ROWS) {
+        uint32_t y = r * 9;
+        uint32_t c = fg;
+        if (r == p_psel) {
+            fillrect(0, y, 128, 9, fg);
+            c = bg;
+        }
+        p_label(r, 2, y + 1, c);
+        if (r == 0) draw_two(p_work, 92, y + 1, c);
+        else if (r == 1) draw_two(p_short, 92, y + 1, c);
+        else if (r == 2) draw_two(p_long, 92, y + 1, c);
+        else if (r == 3) draw_two(p_rounds, 92, y + 1, c);
+        else if (p_auto) drawstring("ON", 92, y + 1, c);
+        else drawstring("OFF", 92, y + 1, c);
+        r++;
+    }
+}
+
 // ---- save file ----
 void save_cfg() {
     uint32_t s = cur_secs();
@@ -369,17 +519,29 @@ void save_cfg() {
     cfg[5] = (s >> 16) & 255;
     cfg[6] = (s >> 8) & 255;
     cfg[7] = s & 255;
+    cfg[8] = p_work;
+    cfg[9] = p_short;
+    cfg[10] = p_long;
+    cfg[11] = p_rounds;
+    cfg[12] = p_auto;
     save(cfg, CFG_LEN);
 }
 
 void load_cfg() {
-    if (load(cfg, CFG_LEN)) {
+    uint32_t ok = load(cfg, CFG_LEN);
+    if (!ok) ok = load(cfg, 8);   // older 8-byte save file
+    if (ok) {
         alarm_h = cfg[0];
         alarm_m = cfg[1];
         opt = cfg[2];
         snooze_idx = cfg[3];
         uint32_t s = ((uint32_t)cfg[4] << 24) | ((uint32_t)cfg[5] << 16) | ((uint32_t)cfg[6] << 8) | cfg[7];
         set_clock(s % 86400);   // time as of the last save
+        if (cfg[8] >= 1 && cfg[8] <= 99) p_work = cfg[8];
+        if (cfg[9] >= 1 && cfg[9] <= 30) p_short = cfg[9];
+        if (cfg[10] >= 1 && cfg[10] <= 60) p_long = cfg[10];
+        if (cfg[11] >= 2 && cfg[11] <= 8) p_rounds = cfg[11];
+        if (cfg[8] != 0) p_auto = cfg[12] & 1;
     }
 }
 
@@ -412,6 +574,20 @@ uint32_t main() {
         if (secs / 3600 < 6) night = 1;
         if (nowmin != almin) fired = 0;
 
+        // pomodoro keeps running in the background, whatever screen is shown
+        if (p_run && now >= p_end) {
+            p_bfreq = 660;
+            if (p_phase == 0) p_bfreq = 880;   // work done: higher beep
+            p_beeps = 3;
+            p_beep_t = now - 300;
+            p_next(p_end);
+        }
+        if (p_beeps && mode != M_RINGING && now - p_beep_t >= 300) {
+            beep(p_bfreq, 150);
+            p_beep_t = now;
+            p_beeps = p_beeps - 1;
+        }
+
         if (mode == M_SETTINGS) {
             if (pressed & (KEY_B | KEY_START)) {
                 mode = M_CLOCK;
@@ -425,10 +601,40 @@ uint32_t main() {
                 if (pressed & KEY_LEFT) adjust(0);
                 if (pressed & KEY_RIGHT) adjust(1);
             }
-        } else if (mode == M_CLOCK) {
-            if (pressed & KEY_START) {
-                mode = M_SETTINGS;
-                sel = 0;
+        } else if (mode == M_PSET) {
+            if (pressed & (KEY_B | KEY_START)) {
+                mode = M_POMO;
+                save_cfg();
+            }
+            if (pressed & KEY_UP) p_psel = (p_psel + P_ROWS - 1) % P_ROWS;
+            if (pressed & KEY_DOWN) p_psel = (p_psel + 1) % P_ROWS;
+            if (pressed & KEY_LEFT) p_adjust(0);
+            if (pressed & KEY_RIGHT) p_adjust(1);
+            if (p_psel == 4 && (pressed & KEY_A)) p_adjust(1);
+        } else if (mode == M_CLOCK || mode == M_POMO) {
+            if (pressed & KEY_SELECT) {
+                if (mode == M_CLOCK) mode = M_POMO;
+                else mode = M_CLOCK;
+                view = mode;
+            } else if (mode == M_CLOCK) {
+                if (pressed & KEY_START) {
+                    mode = M_SETTINGS;
+                    sel = 0;
+                }
+            } else {
+                if (pressed & KEY_START) {
+                    if (p_run) p_pause(now);
+                    else p_start(now);
+                }
+                if (pressed & KEY_A) p_next(now);
+                if (pressed & KEY_B) {
+                    p_run = 0;
+                    p_fresh = 1;
+                }
+                if (pressed & KEY_UP) {
+                    mode = M_PSET;
+                    p_psel = 0;
+                }
             }
             if ((opt & 1) && fired == 0 && nowmin == almin) {
                 fired = 1;
@@ -461,15 +667,15 @@ uint32_t main() {
             if (pressed & KEY_A) {
                 snoozing = 1;
                 snooze_end = now + SNOOZE_VALS[snooze_idx] * 60000;
-                mode = M_CLOCK;
+                mode = view;
             } else if (pressed & KEY_B) {
                 snoozing = 0;
                 if ((opt & 2) == 0) opt = opt & 254;   // one-shot alarm turns off
-                mode = M_CLOCK;
+                mode = view;
             } else if (el >= 60) {
                 snoozing = 1;                           // auto-snooze after 1 min
                 snooze_end = now + SNOOZE_VALS[snooze_idx] * 60000;
-                mode = M_CLOCK;
+                mode = view;
             }
         }
 
@@ -484,12 +690,18 @@ uint32_t main() {
         }
         fillscreen(bg);
 
-        move_stars();
-        if (opt & 16) shoot_update(fg);
-        draw_stars(night, opt & 8, fg);
+        if (mode != M_POMO && mode != M_PSET) {
+            move_stars();
+            if (opt & 16) shoot_update(fg);
+            draw_stars(night, opt & 8, fg);
+        }
 
         if (mode == M_SETTINGS) {
             draw_settings(fg, bg);
+        } else if (mode == M_PSET) {
+            draw_pset(fg, bg);
+        } else if (mode == M_POMO) {
+            draw_pomo(secs, now, fg, bg);
         } else {
             draw_clock(secs, fg, now);
         }
