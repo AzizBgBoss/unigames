@@ -2,13 +2,17 @@
  * Editor: A edit, B delete, Select docs, Start menu, Left/Right page.
  * Files: .ula source, .str string text, .ulc output, undo.tmp history. */
 #include "tables.h"
-#define MAXL 64
+#define MAXL 65000    /* lines live in lines.tmp, not in RAM */
+#define NONE 0xffff   /* "no line" */
+#define CN 32         /* lines cached in RAM */
+#define IDN 240       /* most labels (and picker entries) */
+#define STRN 64       /* String slots: the .rom sprites start right after them */
 #define ROWS 7
 #define PAY 23
 #define LSIZE 24
 #define SLOT 64
 #define UNDOS 16
-#define REC 26
+#define REC 27
 #define UREC (REC + SLOT)
 
 #define COMMENT 253
@@ -43,8 +47,12 @@
 #define OP_SWAP 4
 
 struct Line { uint8_t cmd; uint8_t p[PAY]; };
-struct Line prog[MAXL];
-uint8_t count, prev, held, dirty, edit_line, err_line, cur_op, slen, vis, cy, ink = 1, toast, ttl, mark = 255, chain;
+uint8_t cache[CN*LSIZE];
+uint16_t cbase, cn, ck_line;   /* cache window; pc checkpoint for drawing */
+uint32_t ck_pc;
+char lpath[10];
+uint16_t count, edit_line, err_line, mark = NONE;
+uint8_t prev, held, dirty, cur_op, slen, vis, cy, ink = 1, toast, ttl, chain;
 uint8_t lastreg[8];
 char regname[96];   /* 16 names of 6 chars */
 uint8_t pstart;
@@ -56,7 +64,7 @@ uint8_t und_n[2], und_head[2], nrec, argn = 255, seqn, quick = 255, layer, catse
 uint8_t seq[6];
 uint32_t cx;
 uint8_t recent[6];
-uint8_t ids[MAXL];
+uint16_t ids[IDN];
 uint32_t out_h;
 uint8_t out_n, out_ok;
 uint8_t io[SLOT];
@@ -78,7 +86,7 @@ void num(uint32_t v, uint8_t base, uint8_t pad)
     while (v || n < pad || !n) { d[n++] = v % base; v /= base; }
     while (n) { n--; ch(d[n] < 10 ? '0' + d[n] : 'A' + d[n] - 10); }
 }
-void counter(uint8_t a, uint8_t b) { at(100,1); num(a,10,1); ch('/'); num(b,10,1); }
+void counter(uint16_t a, uint16_t b) { at(100,1); num(a,10,1); ch('/'); num(b,10,1); }
 
 uint8_t key(void)
 {
@@ -110,12 +118,91 @@ void param_name(uint8_t c, uint8_t j)
 }
 uint8_t block(uint8_t *data, uint32_t pos, uint32_t len, uint8_t wr);
 void message(uint8_t id) { toast = id; ttl = 45; }
+
 void show_toast(void)
 {
     if (!ttl) return;
     fillrect(0,55,128,9,1);
     ink = 0; at(2,57); if (toast == CALC) { ch('='); num(calc,10,1); ch(' '); ch('0'); ch('x'); num(calc,16,1); } else ui(toast); ink = 1;
     vis = 1;
+}
+
+/* ---- lines: fixed 24-byte slots in lines.tmp, read through cache[] ---- */
+/* own path buffer, so a line access never disturbs path[] */
+uint8_t lio(uint8_t *data, uint16_t line, uint16_t n, uint8_t wr)
+{
+    memcpy(lpath, "lines.tmp", 10);
+    uint32_t h = fsopen(lpath, wr ? (FS_WRITE | FS_CREATE) : FS_READ);
+    if (h == 0xffffffff) return 0;
+    uint32_t pos = (uint32_t)line * LSIZE, len = (uint32_t)n * LSIZE;
+    uint8_t ok = fsseek(h, pos, FS_SEEK_SET) == pos;
+    uint32_t done = 0;
+    while (ok && done < len)
+    {
+        uint32_t got = wr ? fswrite(h, data + done, len - done) : fsread(h, data + done, len - done);
+        if (got == 0xffffffff || !got) ok = 0; else done += got;
+    }
+    fsclose(h);
+    return ok;
+}
+/* pointer to line i (i < count) inside the cache */
+uint8_t *lp(uint16_t i)
+{
+    if (!cn || i < cbase || i >= cbase + cn)
+    {
+        cbase = i - i % CN;
+        cn = count - cbase < CN ? count - cbase : CN;
+        if (!lio(cache, cbase, cn, 0)) { memset(cache, 0, CN*LSIZE); cn = 0; return cache; }
+    }
+    return &cache[(i - cbase) * LSIZE];
+}
+uint8_t cmd_of(uint16_t i) { if (i >= count) return 0; uint8_t *p = lp(i); return p[0]; }
+/* parameter byte j of line i */
+uint8_t pb(uint16_t i, uint8_t j) { if (i >= count) return 0; uint8_t *p = lp(i); return p[1+j]; }
+void get_line(uint16_t i, struct Line *l)
+{
+    memset(l, 0, LSIZE);
+    if (i < count) memcpy(l, lp(i), LSIZE);
+}
+void changed(void) { cn = 0; ck_line = 0; ck_pc = 0; }
+void set_line(uint16_t i, struct Line *l)
+{
+    if (!lio((uint8_t *)l, i, 1, 1)) message(8);
+    changed();
+}
+uint8_t ins_line(uint16_t i, struct Line *l)
+{
+    if (count >= MAXL) return 0;
+    uint16_t e = count;
+    while (e > i)
+    {
+        uint16_t m = e - i < CN ? e - i : CN;
+        e -= m;
+        if (!lio(cache, e, m, 0) || !lio(cache, e + 1, m, 1)) { changed(); return 0; }
+    }
+    if (!lio((uint8_t *)l, i, 1, 1)) { changed(); return 0; }
+    count++;
+    changed();
+    return 1;
+}
+void remove_line(uint16_t i)
+{
+    uint16_t a = i;
+    while (a + 1 < count)
+    {
+        uint16_t m = count - a - 1 < CN ? count - a - 1 : CN;
+        if (!lio(cache, a + 1, m, 0) || !lio(cache, a, m, 1)) { message(8); break; }
+        a += m;
+    }
+    count--;
+    changed();
+}
+uint8_t pack_len(struct Line *l)
+{
+    uint8_t *b = (uint8_t *)l;
+    uint8_t n = LSIZE;
+    while (n > 1 && !b[n-1]) n--;
+    return n;
 }
 
 /* ---- arguments ---- */
@@ -148,24 +235,24 @@ void set_arg(struct Line *l, uint8_t j, uint32_t v)
     uint8_t w = width(l,j,off);
     while (w) { w--; l->p[off+w] = v; v >>= 8; }
 }
-uint8_t find(uint8_t kind, uint8_t id)
+uint16_t find(uint8_t kind, uint8_t id)
 {
-    for (uint8_t i = 0; i < count; i++) if (prog[i].cmd == kind && prog[i].p[0] == id) return i;
-    return 255;
+    for (uint16_t i = 0; i < count; i++) if (cmd_of(i) == kind && pb(i,0) == id) return i;
+    return NONE;
 }
 /* label name (or L<id>), or S<id> "preview" */
 void ref_name(uint8_t kind, uint8_t id)
 {
-    uint8_t i = find(kind,id);
+    uint16_t i = find(kind,id);
     if (kind == LABEL)
     {
-        if (i != 255 && prog[i].p[1]) for (uint8_t j = 1; j < 9 && prog[i].p[j]; j++) ch(prog[i].p[j]);
+        if (i != NONE && pb(i,1)) for (uint8_t j = 1; j < 9 && pb(i,j); j++) ch(pb(i,j));
         else { ch('L'); num(id,10,1); }
     }
     else
     {
         ch('S'); num(id,10,1);
-        if (i != 255) { ch(' '); for (uint8_t j = 2; j < 10 && prog[i].p[j]; j++) ch(prog[i].p[j]); }
+        if (i != NONE) { ch(' '); for (uint8_t j = 2; j < 10 && pb(i,j); j++) ch(pb(i,j)); }
     }
 }
 void reg_name(uint8_t r)
@@ -324,17 +411,22 @@ uint8_t keyboard(uint8_t max);
 /* ---- grid picker: index, or 255 on B. base = first ui id for K_UI ---- */
 void draw_item(uint8_t kind, uint8_t i, uint8_t base)
 {
-    uint8_t id = ids[i];
+    uint16_t id = ids[i];
     if (kind == K_CAT) cat_name(i);
     if (kind == K_CMD) txt(cmds[id].name);
-    if (kind == K_REF) ref_name(prog[id].cmd, prog[id].p[0]);
+    if (kind == K_REF) ref_name(cmd_of(id), pb(id,0));
     if (kind == K_REG) reg_name(i);
     if (kind == K_UI) ui(base + i);
     if (kind == K_FILE) for (uint8_t j = 0; j < 8 && sbuf[i*9+j]; j++) ch(sbuf[i*9+j]);
     if (kind == K_PARAM)
     {
         if (id == 8) ui(U_CHANGE);
-        else { num(id+1,10,1); ch(' '); param_name(prog[edit_line].cmd, id); ch(':'); draw_value(&prog[edit_line], id); }
+        else
+        {
+            struct Line pl;
+            get_line(edit_line, &pl);
+            num(id+1,10,1); ch(' '); param_name(pl.cmd, id); ch(':'); draw_value(&pl, id);
+        }
     }
 }
 
@@ -591,6 +683,18 @@ uint8_t write_all(uint32_t h, uint8_t *data, uint32_t len)
     }
     return 1;
 }
+/* one fsread can return less than asked (2048 bytes at most), so loop */
+uint8_t read_all(uint32_t h, uint8_t *data, uint32_t len)
+{
+    uint32_t done = 0;
+    while (done < len)
+    {
+        uint32_t n = fsread(h, data + done, len - done);
+        if (n == 0xffffffff || !n) return 0;
+        done += n;
+    }
+    return 1;
+}
 /* read or write len bytes at a position of the file in path */
 uint8_t block(uint8_t *data, uint32_t pos, uint32_t len, uint8_t wr)
 {
@@ -620,10 +724,15 @@ uint8_t copy_strings(uint8_t to_work)
         if (r == 0xffffffff) str_path(); else fsclose(r);
     }
     else work_path();
-    for (uint8_t id = 0; id < MAXL; id++)
+    /* one pass over the program to see which slots are in use */
+    uint8_t has[STRN];
+    memset(has, 0, STRN);
+    for (uint16_t i = 0; i < count; i++)
+        if (cmd_of(i) == STRING) { uint8_t n = pb(i,0); if (n < STRN) has[n] = 1; }
+    for (uint8_t id = 0; id < STRN; id++)
     {
         memset(io, 0, SLOT);
-        if (find(STRING,id) != 255) block(io, id * SLOT, SLOT, 0);
+        if (has[id]) block(io, id * SLOT, SLOT, 0);
         if (!write_all(h, io, SLOT)) ok = 0;
     }
     fsclose(h);
@@ -640,38 +749,31 @@ void put_string(struct Line *l)
 
 /* ---- undo: ring of 16 records in undo.tmp ---- */
 void ring_path(uint8_t r) { undo_path(); if (r) path[0] = 'r'; }
-void hist(uint8_t r, uint8_t op, uint8_t i)
+void hist(uint8_t r, uint8_t op, uint16_t i)
 {
-    rec[0] = op | chain; rec[1] = i;
-    memcpy(&rec[2], &prog[i], LSIZE);
+    rec[0] = op | chain; rec[1] = i; rec[2] = i >> 8;
+    struct Line hl;
+    get_line(i, &hl);
+    memcpy(&rec[3], &hl, LSIZE);
     memset(io, 0, SLOT);
-    if (i < count && prog[i].cmd == STRING) { work_path(); block(io, prog[i].p[0] * SLOT, SLOT, 0); }
+    if (hl.cmd == STRING) { work_path(); block(io, hl.p[0] * SLOT, SLOT, 0); }
     ring_path(r);
     if (!block(rec, und_head[r] * UREC, REC, 1) || !block(io, und_head[r] * UREC + REC, SLOT, 1)) return;
     und_head[r] = (und_head[r] + 1) % UNDOS;
     if (und_n[r] < UNDOS) und_n[r]++;
 }
-void log_op(uint8_t op, uint8_t i) { hist(0, op, i); und_n[1] = 0; dirty = 1; }
+void log_op(uint8_t op, uint16_t i) { hist(0, op, i); und_n[1] = 0; dirty = 1; }
 void forget(void) { und_n[0] = 0; und_n[1] = 0; }
-void open_gap(uint8_t i)
+void swap(uint16_t i)
 {
-    for (uint8_t j = count; j > i; j--) memcpy(&prog[j], &prog[j-1], LSIZE);
-    count++;
-}
-void remove_line(uint8_t i)
-{
-    count--;
-    for (uint8_t j = i; j < count; j++) memcpy(&prog[j], &prog[j+1], LSIZE);
-}
-void swap(uint8_t i)
-{
-    struct Line l;
-    memcpy(&l, &prog[i], LSIZE);
-    memcpy(&prog[i], &prog[i+1], LSIZE);
-    memcpy(&prog[i+1], &l, LSIZE);
+    struct Line a, b;
+    get_line(i, &a);
+    get_line(i+1, &b);
+    set_line(i, &b);
+    set_line(i+1, &a);
 }
 /* r=0 undo, r=1 redo */
-uint8_t undo(uint8_t cur, uint8_t r)
+uint16_t undo(uint16_t cur, uint8_t r)
 {
     if (!und_n[r]) { message(11); return cur; }
     uint8_t more = 1;
@@ -682,19 +784,22 @@ uint8_t undo(uint8_t cur, uint8_t r)
         ring_path(r);
         if (!block(rec2, h * UREC, REC, 0)) { message(10); break; }
         und_head[r] = h; und_n[r]--;
-        uint8_t i = rec2[1], op = rec2[0] & 127;
+        uint16_t i = rec2[1] | ((uint16_t)rec2[2] << 8);
+        uint8_t op = rec2[0] & 127;
         more = rec2[0] & CHAIN;
         hist(1 - r, op == OP_INS ? OP_DEL : (op == OP_DEL ? OP_INS : op), i);
         chain = CHAIN;
         if (op == OP_INS) remove_line(i);
-        if (op == OP_DEL) open_gap(i);
         if (op == OP_DEL || op == OP_SET)
         {
-            memcpy(&prog[i], &rec2[2], LSIZE);
-            if (prog[i].cmd == STRING)
+            struct Line ul;
+            memcpy(&ul, &rec2[3], LSIZE);
+            if (op == OP_DEL) ins_line(i, &ul);
+            else set_line(i, &ul);
+            if (ul.cmd == STRING)
             {
                 ring_path(r);
-                if (block(io, h * UREC + REC, SLOT, 0)) { work_path(); block(io, prog[i].p[0] * SLOT, SLOT, 1); }
+                if (block(io, h * UREC + REC, SLOT, 0)) { work_path(); block(io, ul.p[0] * SLOT, SLOT, 1); }
             }
         }
         if (op == OP_SWAP) swap(i);
@@ -706,25 +811,29 @@ uint8_t undo(uint8_t cur, uint8_t r)
 }
 
 /* does line k point at label/string id? */
-uint8_t refers(uint8_t k, uint8_t kind, uint8_t id)
+uint8_t refers(uint16_t k, uint8_t kind, uint8_t id)
 {
-    uint8_t c = prog[k].cmd;
+    uint8_t c = cmd_of(k);
     if (c >= COMMENT) return 0;
+    struct Line l;
+    get_line(k, &l);
     for (uint8_t j = 0; arg_type(c,j); j++)
-        if (arg_type(c,j) == (kind == LABEL ? 't' : 'S') && get_arg(&prog[k],j) == id) return 1;
+        if (arg_type(c,j) == (kind == LABEL ? 't' : 'S') && get_arg(&l,j) == id) return 1;
     return 0;
 }
 /* label/string: next line using it. instruction: the label/string it uses */
-uint8_t jump_ref(uint8_t i)
+uint16_t jump_ref(uint16_t i)
 {
-    uint8_t c = prog[i].cmd;
+    struct Line l;
+    get_line(i, &l);
+    uint8_t c = l.cmd;
     if (c == LABEL || c == STRING)
     {
-        uint8_t k = i;
-        for (uint8_t n = 1; n < count; n++)
+        uint16_t k = i;
+        for (uint16_t n = 1; n < count; n++)
         {
             k = k + 1 < count ? k + 1 : 0;
-            if (refers(k, c, prog[i].p[0])) return k;
+            if (refers(k, c, l.p[0])) return k;
         }
     }
     else if (c < NCMD) for (uint8_t j = 0; arg_type(c,j); j++)
@@ -732,20 +841,20 @@ uint8_t jump_ref(uint8_t i)
         uint8_t t = arg_type(c,j);
         if (t == 't' || t == 'S')
         {
-            uint8_t k = find(t == 't' ? LABEL : STRING, get_arg(&prog[i],j));
-            if (k != 255) return k;
+            uint16_t k = find(t == 't' ? LABEL : STRING, get_arg(&l,j));
+            if (k != NONE) return k;
         }
     }
     return i;
 }
 /* delete lines lo..hi as one undo step, asking first if something outside uses them */
-uint8_t delete_lines(uint8_t lo, uint8_t hi)
+uint8_t delete_lines(uint16_t lo, uint16_t hi)
 {
     uint8_t used = 0;
-    for (uint8_t i = lo; i <= hi; i++)
-        if (prog[i].cmd == LABEL || prog[i].cmd == STRING)
-            for (uint8_t k = 0; k < count; k++)
-                if ((k < lo || k > hi) && refers(k, prog[i].cmd, prog[i].p[0])) used = 1;
+    for (uint16_t i = lo; i <= hi; i++)
+        if (cmd_of(i) == LABEL || cmd_of(i) == STRING)
+            for (uint16_t k = 0; k < count; k++)
+                if ((k < lo || k > hi) && refers(k, cmd_of(i), pb(i,0))) used = 1;
     if (used)
     {
         fillrect(0,0,128,64,0);
@@ -756,18 +865,18 @@ uint8_t delete_lines(uint8_t lo, uint8_t hi)
         if (k & KEY_B) return 0;
     }
     chain = 0;
-    for (uint8_t n = hi - lo + 1; n; n--) { log_op(OP_DEL,lo); remove_line(lo); chain = CHAIN; }
+    for (uint16_t n = hi - lo + 1; n; n--) { log_op(OP_DEL,lo); remove_line(lo); chain = CHAIN; }
     chain = 0;
     return 1;
 }
 /* move lines lo..hi one step (dir 0 up, 1 down) */
-uint8_t move_block(uint8_t lo, uint8_t hi, uint8_t down)
+uint8_t move_block(uint16_t lo, uint16_t hi, uint8_t down)
 {
     if (down ? hi + 1 >= count : !lo) return 0;
     chain = 0;
-    for (uint8_t n = 0; n <= hi - lo; n++)
+    for (uint16_t n = 0; n <= hi - lo; n++)
     {
-        uint8_t i = down ? hi - n : lo - 1 + n;
+        uint16_t i = down ? hi - n : lo - 1 + n;
         log_op(OP_SWAP,i); swap(i);
         chain = CHAIN;
     }
@@ -775,15 +884,16 @@ uint8_t move_block(uint8_t lo, uint8_t hi, uint8_t down)
     return 1;
 }
 /* copy lines below themselves; labels and strings are skipped (unique IDs) */
-void copy_block(uint8_t lo, uint8_t hi)
+void copy_block(uint16_t lo, uint16_t hi)
 {
-    uint8_t to = hi + 1;
+    uint16_t to = hi + 1;
     chain = 0;
-    for (uint8_t i = lo; i <= hi && count < MAXL; i++)
+    for (uint16_t i = lo; i <= hi; i++)
     {
-        if (prog[i].cmd == LABEL || prog[i].cmd == STRING) continue;
-        open_gap(to);
-        memcpy(&prog[to], &prog[i], LSIZE);
+        if (cmd_of(i) == LABEL || cmd_of(i) == STRING) continue;
+        struct Line l;
+        get_line(i, &l);
+        if (!ins_line(to, &l)) { message(3); break; }
         log_op(OP_INS,to);
         to++;
         chain = CHAIN;
@@ -802,6 +912,13 @@ uint8_t long_press(uint8_t button)
 /* keeps the line's ID; the caller stores sbuf with put_string() after logging */
 uint8_t edit_string(struct Line *l, uint8_t fresh)
 {
+    uint8_t id = l->p[0];
+    if (fresh)
+    {
+        id = 0;
+        while (id < STRN && find(STRING,id) != NONE) id++;
+        if (id == STRN) { message(12); return 0; }
+    }
     slen = 0;
     if (!fresh && l->p[1])
     {
@@ -809,8 +926,6 @@ uint8_t edit_string(struct Line *l, uint8_t fresh)
         if (block(io, l->p[0] * SLOT, l->p[1], 0)) { slen = l->p[1]; memcpy(sbuf, io, slen); }
     }
     if (!keyboard(64)) return 0;
-    uint8_t id = l->p[0];
-    if (fresh) { id = 0; while (find(STRING,id) != 255) id++; }
     memset(l->p, 0, PAY);
     l->p[0] = id;
     l->p[1] = slen;
@@ -854,11 +969,11 @@ uint8_t arg_input(struct Line *l, uint8_t j)
     else if (t == 't' || t == 'S')
     {
         uint8_t kind = t == 't' ? LABEL : STRING;
-        for (uint8_t i = 0; i < count; i++) if (prog[i].cmd == kind) ids[n++] = i;
+        for (uint16_t i = 0; i < count && n < IDN; i++) if (cmd_of(i) == kind) ids[n++] = i;
         if (!n) { message(t == 't' ? 0 : 4); return 0; }
         uint8_t s = pick(n,K_REF,0,j+1,total);
         if (s == 255) return 0;
-        set_arg(l,j,prog[ids[s]].p[0]);
+        set_arg(l,j,pb(ids[s],0));
     }
     else
     {
@@ -908,13 +1023,14 @@ uint8_t build(struct Line *l)
         if (!cat)
         {
             l->cmd = LABEL;
-            while (find(LABEL,l->p[0]) != 255) l->p[0]++;
+            while (l->p[0] < IDN && find(LABEL,l->p[0]) != NONE) l->p[0]++;
+            if (l->p[0] == IDN) { message(3); return 0; }
             return edit_inline(l,1,8);
         }
         if (cat == CAT_STRING) { l->cmd = STRING; return edit_string(l,1); }
         if (cat == CAT_COMMENT) { l->cmd = COMMENT; return edit_inline(l,0,22); }
         uint8_t n = 0;
-        if (cat == CAT_RECENT) { n = nrec; memcpy(ids, recent, 6); if (!n) { message(14); continue; } }
+        if (cat == CAT_RECENT) { n = nrec; for (uint8_t i = 0; i < 6; i++) ids[i] = recent[i]; if (!n) { message(14); continue; } }
         else for (uint8_t i = 0; i < NCMD; i++) if (cmds[i].cat == cat) ids[n++] = i;
         catsel = cat;
         uint8_t s = pick(n,K_CMD,0,0,0);
@@ -928,13 +1044,13 @@ uint8_t build(struct Line *l)
     return 0;
 }
 
-void edit(uint8_t i)
+void edit(uint16_t i)
 {
     struct Line l;
     edit_line = i;
     while (1)
     {
-        memcpy(&l, &prog[i], LSIZE);
+        get_line(i, &l);
         uint8_t c = l.cmd;
         if (c >= COMMENT)
         {
@@ -942,7 +1058,10 @@ void edit(uint8_t i)
             if (c == STRING) ok = edit_string(&l,0);
             else if (c == LABEL) ok = edit_inline(&l,1,8);
             else ok = edit_inline(&l,0,22);
-            if (ok) { log_op(OP_SET,i); memcpy(&prog[i], &l, LSIZE); if (c == STRING) put_string(&l); }
+            if (ok)
+            {
+                log_op(OP_SET,i); set_line(i,&l); if (c == STRING) put_string(&l);
+            }
             return;
         }
         uint8_t n = arg_count(c);
@@ -954,19 +1073,18 @@ void edit(uint8_t i)
         if (s == n) { if (!build(&l)) continue; }
         else if (!edit_arg(&l, s)) continue;
         log_op(OP_SET,i);
-        memcpy(&prog[i], &l, LSIZE);
+        set_line(i,&l);
         if (l.cmd == STRING) put_string(&l);
         if (l.cmd >= COMMENT) return;
     }
 }
 
-uint8_t insert(uint8_t i)
+uint8_t insert(uint16_t i)
 {
     struct Line l;
     if (count >= MAXL) { message(3); return 0; }
     if (!build(&l)) return 0;
-    open_gap(i);
-    memcpy(&prog[i], &l, LSIZE);
+    if (!ins_line(i,&l)) { message(3); return 0; }
     log_op(OP_INS,i);
     if (l.cmd == STRING) put_string(&l);
     return 1;
@@ -994,19 +1112,22 @@ uint32_t size_of(struct Line *l)
 uint32_t label_at(uint8_t id)
 {
     uint32_t pc = 0;
-    for (uint8_t i = 0; i < count; i++)
+    for (uint16_t i = 0; i < count; i++)
     {
-        if (prog[i].cmd == LABEL && prog[i].p[0] == id) break;
-        pc += size_of(&prog[i]);
+        if (cmd_of(i) == LABEL && pb(i,0) == id) break;
+        struct Line l;
+        get_line(i, &l);
+        pc += size_of(&l);
     }
     return pc;
 }
 /* unescaped String line i, left in sbuf */
-uint8_t str_load(uint8_t i)
+uint8_t str_load(uint16_t i)
 {
     work_path();
-    if (!prog[i].p[1] || !block(sbuf, prog[i].p[0] * SLOT, prog[i].p[1], 0)) return 0;
-    return unesc(sbuf, prog[i].p[1]);
+    uint8_t len = pb(i,1);
+    if (!len || !block(sbuf, pb(i,0) * SLOT, len, 0)) return 0;
+    return unesc(sbuf, len);
 }
 
 /* output goes straight to the file through io[] */
@@ -1023,57 +1144,61 @@ void emit(uint8_t b)
 void emit_n(uint8_t *p, uint8_t n) { for (uint8_t i = 0; i < n; i++) emit(p[i]); }
 void emit32(uint32_t v) { emit(v >> 24); emit(v >> 16); emit(v >> 8); emit(v); }
 
-/* 1 ok; 0 with err_line set (255 = empty, 254 = write error) */
+/* 1 ok; 0 with err_line set (NONE = empty, 0xfffe = write error) */
 uint8_t assemble(void)
 {
     /* check everything first so a bad program leaves the old .ulc alone */
-    err_line = 255;
+    err_line = NONE;
     uint32_t code = 0;
     uint8_t nspr = 0, nmap = 0;
-    for (uint8_t i = 0; i < count; i++)
+    for (uint16_t i = 0; i < count; i++)
     {
-        uint8_t c = prog[i].cmd;
-        code += size_of(&prog[i]);
+        struct Line l;
+        get_line(i, &l);
+        uint8_t c = l.cmd;
+        code += size_of(&l);
         if (c >= COMMENT) continue;
-        if (c == SETSPR && prog[i].p[1] < 32 && prog[i].p[1] >= nspr) nspr = prog[i].p[1] + 1;
-        if (c == SETMAP && prog[i].p[1] < 4 && prog[i].p[1] >= nmap) nmap = prog[i].p[1] + 1;
+        if (c == SETSPR && l.p[1] < 32 && l.p[1] >= nspr) nspr = l.p[1] + 1;
+        if (c == SETMAP && l.p[1] < 4 && l.p[1] >= nmap) nmap = l.p[1] + 1;
         for (uint8_t j = 0; arg_type(c,j); j++)
         {
             uint8_t t = arg_type(c,j);
-            if ((t == 't' && find(LABEL, get_arg(&prog[i],j)) == 255) ||
-                (t == 'S' && find(STRING, get_arg(&prog[i],j)) == 255)) { err_line = i; return 0; }
+            if ((t == 't' && find(LABEL, get_arg(&l,j)) == NONE) ||
+                (t == 'S' && find(STRING, get_arg(&l,j)) == NONE)) { err_line = i; return 0; }
         }
     }
     if (!code) return 0;
     bin_path();
     out_h = fsopen(path, FS_WRITE | FS_CREATE | FS_TRUNC);
-    err_line = 254;
+    err_line = 0xfffe;
     if (out_h == 0xffffffff) return 0;
     out_n = 0; out_ok = 1;
     uint32_t data = code;
-    for (uint8_t i = 0; i < count; i++) if (prog[i].cmd == STRING) data += str_load(i);
-    for (uint8_t i = 0; i < count; i++)
+    for (uint16_t i = 0; i < count; i++) if (cmd_of(i) == STRING) data += str_load(i);
+    for (uint16_t i = 0; i < count; i++)
     {
-        uint8_t c = prog[i].cmd;
+        struct Line l;
+        get_line(i, &l);
+        uint8_t c = l.cmd;
         if (c >= COMMENT) continue;
         if (c == SETSTR)
         {
             uint32_t where = code;
-            uint8_t k = 0;
-            while (!(prog[k].cmd == STRING && prog[k].p[0] == prog[i].p[2]))
+            uint16_t k = 0;
+            while (!(cmd_of(k) == STRING && pb(k,0) == l.p[2]))
             {
-                if (prog[k].cmd == STRING) where += str_load(k);
+                if (cmd_of(k) == STRING) where += str_load(k);
                 k++;
             }
-            emit(0x40); emit(prog[i].p[0]); emit32(where);
-            emit(0x40); emit(prog[i].p[1]); emit32(str_load(k));
+            emit(0x40); emit(l.p[0]); emit32(where);
+            emit(0x40); emit(l.p[1]); emit32(str_load(k));
             continue;
         }
         if (c == SETSPR || c == SETMAP)
         {
-            uint32_t where = data + prog[i].p[1] * 8;
-            if (c == SETMAP) where = data + nspr * 8 + prog[i].p[1] * 128;
-            emit(0x40); emit(prog[i].p[0]); emit32(where);
+            uint32_t where = data + l.p[1] * 8;
+            if (c == SETMAP) where = data + nspr * 8 + l.p[1] * 128;
+            emit(0x40); emit(l.p[0]); emit32(where);
             continue;
         }
         emit(cmds[c].op);
@@ -1081,20 +1206,20 @@ uint8_t assemble(void)
         for (uint8_t j = 0; arg_type(c,j); j++)
         {
             uint8_t t = arg_type(c,j);
-            uint8_t w = width(&prog[i],j,off);
-            if (t == 't') emit32(label_at(get_arg(&prog[i],j)));
+            uint8_t w = width(&l,j,off);
+            if (t == 't') emit32(label_at(get_arg(&l,j)));
             else if (t == 's')
             {
-                memcpy(sbuf, &prog[i].p[off+1], w-1);
+                memcpy(sbuf, &l.p[off+1], w-1);
                 uint8_t len = unesc(sbuf, w-1);
                 emit(0); emit(len); emit_n(sbuf, len);
             }
-            else emit_n(&prog[i].p[off], w);
+            else emit_n(&l.p[off], w);
             off += w;
         }
     }
-    for (uint8_t i = 0; i < count; i++)
-        if (prog[i].cmd == STRING) { uint8_t len = str_load(i); emit_n(sbuf, len); }
+    for (uint16_t i = 0; i < count; i++)
+        if (cmd_of(i) == STRING) { uint8_t len = str_load(i); emit_n(sbuf, len); }
     rom_path();
     for (uint8_t i = 0; i < nspr + nmap; i++)
     {
@@ -1109,17 +1234,29 @@ uint8_t assemble(void)
     return out_ok;
 }
 
-/* .ula: count, 0xA3, unused, lines */
+/* .ula: count low, 0xA4, count high, lines as [size][cmd][params], 96 bytes of register names */
 uint8_t save_source(void)
 {
-    io[0] = count; io[1] = 0xA3; io[2] = 0;
     src_path();
-    uint32_t h = fsopen(path, FS_WRITE | FS_CREATE | FS_TRUNC);
+    /* never overwrite a file in the old format: convert it first */
+    if (block(io, 0, 2, 0) && (io[1] == 0xA2 || io[1] == 0xA3)) { message(10); return 0; }
+    out_h = fsopen(path, FS_WRITE | FS_CREATE | FS_TRUNC);
     uint8_t ok = 0;
-    if (h != 0xffffffff)
+    if (out_h != 0xffffffff)
     {
-        ok = write_all(h, io, 3) && write_all(h, (uint8_t *)prog, count * LSIZE) && write_all(h, (uint8_t *)regname, 96);
-        fsclose(h);
+        out_n = 0; out_ok = 1;
+        emit(count); emit(0xA4); emit(count >> 8);
+        for (uint16_t i = 0; i < count; i++)
+        {
+            struct Line l;
+            get_line(i, &l);
+            uint8_t len = pack_len(&l);
+            emit(len); emit_n((uint8_t *)&l, len);
+        }
+        emit_n((uint8_t *)regname, 96);
+        flush();
+        fsclose(out_h);
+        ok = out_ok;
     }
     if (ok) ok = copy_strings(0);
     if (ok) dirty = 0; else message(2);
@@ -1128,21 +1265,38 @@ uint8_t save_source(void)
 uint8_t load_source(void)
 {
     src_path();
-    if (!block(io, 0, 2, 0) || io[0] > MAXL) return 0;
-    uint8_t n = io[0];
-    uint8_t head = 2;
-    if (io[1] == 0xA3) { head = 3; if (!block(io, 0, 3, 0)) return 0; } else if (io[1] != 0xA2) return 0;
-    /* check the size before overwriting the program in memory */
+    if (!block(io, 0, 3, 0) || io[1] != 0xA4) return 0;
+    uint16_t n = io[0] | ((uint16_t)io[2] << 8);
+    if (n > MAXL) return 0;
     uint32_t h = fsopen(path, FS_READ);
     if (h == 0xffffffff) return 0;
-    uint32_t size = fsseek(h, 0, FS_SEEK_END), body = head + n * LSIZE;
-    uint8_t ok = (size == body || size == body + 96) && fsseek(h, head, FS_SEEK_SET) == head;
-    if (ok && n) ok = fsread(h, (uint8_t *)prog, n * LSIZE) == n * LSIZE;
-    if (ok) memset(regname, 0, 96);
-    if (ok && size != body) ok = fsread(h, (uint8_t *)regname, 96) == 96;
+    uint32_t size = fsseek(h, 0, FS_SEEK_END);
+    /* check every record before replacing the program */
+    uint32_t p = 3;
+    uint8_t ok = 1;
+    for (uint16_t i = 0; ok && i < n; i++)
+    {
+        ok = fsseek(h, p, FS_SEEK_SET) == p && fsread(h, io, 1) == 1 && io[0] && io[0] <= LSIZE;
+        p += io[0] + 1;
+    }
+    if (ok) ok = p + 96 == size && fsseek(h, 3, FS_SEEK_SET) == 3;
+    if (!ok) { fsclose(h); return 0; }
+    uint16_t at_ = 0, k = 0;
+    for (uint16_t i = 0; ok && i < n; i++)
+    {
+        ok = read_all(h, io, 1) && read_all(h, &io[1], io[0]);
+        memset(&cache[k * LSIZE], 0, LSIZE);
+        if (ok) memcpy(&cache[k * LSIZE], &io[1], io[0]);
+        k++;
+        if (ok && (k == CN || i + 1 == n)) { ok = lio(cache, at_, k, 1); at_ += k; k = 0; }
+    }
+    if (ok) ok = read_all(h, (uint8_t *)regname, 96);
     fsclose(h);
+    count = ok ? n : 0;
+    changed();
+    forget();
     if (!ok) return 0;
-    count = n; dirty = 0; forget();
+    dirty = 0;
     copy_strings(1);
     return 1;
 }
@@ -1166,16 +1320,16 @@ uint8_t ask_name(void)
 void new_file(void)
 {
     if (!ask_name()) return;
-    count = 0; forget(); dirty = 1;
+    count = 0; changed(); forget(); dirty = 1;
     memset(regname, 0, 96);
     copy_strings(1);
 }
 
-void save_session(uint8_t cur)
+void save_session(uint16_t cur)
 {
     sess[0] = 0xA5;
     memcpy(&sess[1], name, 9);
-    sess[10] = cur;
+    sess[10] = cur; sess[19] = cur >> 8;
     save(sess, 20);
 }
 void toggle_fav(uint8_t c)
@@ -1313,20 +1467,22 @@ uint8_t discard_ok(void)
 }
 
 /* ---- editor view: long lines wrap to more rows ---- */
-uint8_t layout(uint8_t i, uint32_t pc, uint8_t y, uint8_t show)
+uint8_t layout(uint16_t i, uint32_t pc, uint8_t y, uint8_t show)
 {
     uint8_t rows = 1;
     vis = show;
     if (i == count) { at(24,y); ui(U_NEW); }
     else
     {
-        uint8_t c = prog[i].cmd;
+        struct Line l;
+        get_line(i, &l);
+        uint8_t c = l.cmd;
         at(3,y);
         num(pc,16,3);
         cx = c == LABEL ? 18 : 24;
-        if (c == LABEL) { ref_name(LABEL,prog[i].p[0]); ch(':'); }
-        else if (c == STRING) { ref_name(STRING,prog[i].p[0]); if (prog[i].p[1] > 8) { ch('.'); ch('.'); } }
-        else if (c == COMMENT) { ch(';'); for (uint8_t j = 0; j < 22 && prog[i].p[j]; j++) ch(prog[i].p[j]); }
+        if (c == LABEL) { ref_name(LABEL,l.p[0]); ch(':'); }
+        else if (c == STRING) { ref_name(STRING,l.p[0]); if (l.p[1] > 8) { ch('.'); ch('.'); } }
+        else if (c == COMMENT) { ch(';'); for (uint8_t j = 0; j < 22 && l.p[j]; j++) ch(l.p[j]); }
         else
         {
             txt(cmds[c].name);
@@ -1335,12 +1491,12 @@ uint8_t layout(uint8_t i, uint32_t pc, uint8_t y, uint8_t show)
             {
                 uint32_t x = cx;
                 vis = 0;
-                draw_value(&prog[i], j);
+                draw_value(&l, j);
                 uint32_t w = cx - x;
                 cx = x;
                 vis = show;
                 if (x + w > 126 && x > 24) { cx = 24; cy += 8; rows++; }
-                draw_value(&prog[i], j);
+                draw_value(&l, j);
                 cx += 4;
             }
         }
@@ -1349,18 +1505,28 @@ uint8_t layout(uint8_t i, uint32_t pc, uint8_t y, uint8_t show)
     return rows;
 }
 
-uint8_t top;
-void draw_editor(uint8_t cur)
+uint16_t top;
+/* bytecode offset of a line, walking from the last one asked for */
+uint32_t pc_of(uint16_t line)
+{
+    struct Line l;
+    if (line < ck_line / 2) { ck_line = 0; ck_pc = 0; }
+    while (ck_line < line) { get_line(ck_line, &l); ck_pc += size_of(&l); ck_line++; }
+    while (ck_line > line) { ck_line--; get_line(ck_line, &l); ck_pc -= size_of(&l); }
+    return ck_pc;
+}
+void draw_editor(uint16_t cur)
 {
     if (cur < top) top = cur;
+    if (cur - top >= ROWS) top = cur - ROWS + 1;
     while (top < cur)
     {
         uint8_t used = 0;
-        for (uint8_t i = top; i <= cur; i++) used += layout(i,0,0,0);
+        for (uint16_t i = top; i <= cur; i++) used += layout(i,0,0,0);
         if (used <= ROWS) break;
         top++;
     }
-    uint8_t lo = mark < cur ? mark : cur, hi = mark < cur ? cur : mark;
+    uint16_t lo = mark < cur ? mark : cur, hi = mark < cur ? cur : mark;
     fillrect(0,0,128,64,0);
     fillrect(0,0,128,7,1);
     ink = 0;
@@ -1369,24 +1535,23 @@ void draw_editor(uint8_t cur)
     if (dirty) ch('*');
     counter(cur+1,count);
     ink = 1;
-    uint32_t pc = 0;
+    uint32_t pc = pc_of(top);
     uint8_t row = 0;
-    for (uint8_t i = 0; i <= count && row < ROWS; i++)
+    for (uint16_t i = top; i <= count && row < ROWS; i++)
     {
-        if (i >= top)
         {
             uint8_t y = 9 + row*8;
             uint8_t rows = layout(i,pc,0,0);
             if (i == cur) { fillrect(0, y-1, 126, rows*8 - 1, 1); ink = 0; }
-            else if (i < count && prog[i].cmd == LABEL) fillrect(18, y-1, 108, 1, 1);
-            if (mark != 255 && i >= lo && i <= hi && i < count && i != cur) fillrect(0, y, 2, 7, 1);
+            else if (i < count && cmd_of(i) == LABEL) fillrect(18, y-1, 108, 1, 1);
+            if (mark != NONE && i >= lo && i <= hi && i < count && i != cur) fillrect(0, y, 2, 7, 1);
             layout(i, pc, y, 1);
             ink = 1;
             row += rows;
         }
-        if (i < count) pc += size_of(&prog[i]);
+        if (i < count) { struct Line l; get_line(i, &l); pc += size_of(&l); }
     }
-    if (count >= ROWS) fillrect(127, 8 + 56 * top / (count+1), 1, 56 * ROWS / (count+1), 1);
+    if (count >= ROWS) fillrect(127, 8 + (uint32_t)56 * top / ((uint32_t)count+1), 1, 56 * ROWS / ((uint32_t)count+1) + 1, 1);
     show_toast();
     refreshscreen();
 }
@@ -1398,8 +1563,8 @@ int main(void)
     flag(FLAG_FILESYSTEM, 1);
     vis = 1;
     memcpy(name, "demo", 5);
-    uint8_t cur = 0;
-    if (load(sess, 20) && sess[0] == 0xA5) { memcpy(name, &sess[1], 9); cur = sess[10]; }
+    uint16_t cur = 0;
+    if (load(sess, 20) && sess[0] == 0xA5) { memcpy(name, &sess[1], 9); cur = sess[10] | ((uint16_t)sess[19] << 8); }
     else memset(sess, 0, 20);
     if (!load_source()) cur = 0;
     if (cur > count) cur = count;
@@ -1408,8 +1573,8 @@ int main(void)
         draw_editor(cur);
         uint8_t k = key();
         /* block limits: the marked range, or just the cursor line */
-        uint8_t lo = cur, hi = cur;
-        if (mark != 255) { if (mark < cur) lo = mark; else hi = mark; }
+        uint16_t lo = cur, hi = cur;
+        if (mark != NONE) { if (mark < cur) lo = mark; else hi = mark; }
         if (hi >= count) hi = count - 1;
         if (k & KEY_START)
         {
@@ -1418,7 +1583,7 @@ int main(void)
             if (btn & KEY_A)
             {
                 if (!nrec) { message(14); continue; }
-                memcpy(ids, recent, 6);
+                for (uint8_t i = 0; i < 6; i++) ids[i] = recent[i];
                 catsel = NCAT;
                 uint8_t r = pick(nrec,K_CMD,0,0,0);
                 if (r != 255) { quick = ids[r]; if (insert(cur)) cur++; quick = 255; }
@@ -1447,16 +1612,16 @@ int main(void)
             {
                 save_source();   /* autosave */
                 if (assemble()) message(7);
-                else if (err_line == 255) message(6);
-                else if (err_line == 254) message(8);
+                else if (err_line == NONE) message(6);
+                else if (err_line == 0xfffe) message(8);
                 else { cur = err_line; message(5); }
             }
             if (s == 1) insert(cur);
-            if (s == 2 || s == 12) { cur = undo(cur, s == 12); mark = 255; }
+            if (s == 2 || s == 12) { cur = undo(cur, s == 12); mark = NONE; }
             if (s == 13)
             {
                 uint8_t n = 0;
-                for (uint8_t i = 0; i < count; i++) if (prog[i].cmd == LABEL) ids[n++] = i;
+                for (uint16_t i = 0; i < count && n < IDN; i++) if (cmd_of(i) == LABEL) ids[n++] = i;
                 if (!n) message(U_NOLABEL);
                 else { uint8_t r = pick(n,K_REF,0,0,0); if (r != 255) cur = ids[r]; }
             }
@@ -1465,29 +1630,29 @@ int main(void)
                 slen = 0;
                 if (keyboard(64)) { calc = eval(); message(CALC); }
             }
-            if (s == 15 && cur < count && prog[cur].cmd < NCMD) { toggle_fav(prog[cur].cmd); save_session(cur); }
+            if (s == 15 && cur < count && cmd_of(cur) < NCMD) { toggle_fav(cmd_of(cur)); save_session(cur); }
             if (s == 3 && save_source()) { message(1); save_session(cur); }
             if (s == 4 && ask_name() && save_source()) message(1);
-            if (s == 10 && discard_ok()) { new_file(); cur = 0; top = 0; mark = 255; }
-            if (s == 5 && files_menu()) { cur = 0; top = 0; mark = 255; save_session(0); }
+            if (s == 10 && discard_ok()) { new_file(); cur = 0; top = 0; mark = NONE; }
+            if (s == 5 && files_menu()) { cur = 0; top = 0; mark = NONE; save_session(0); }
             if (s >= 6 && s <= 8 && lo < count)
             {
-                uint8_t n = hi - lo + 1;
+                uint16_t n = hi - lo + 1;
                 if (n > UNDOS) message(U_BIG);
                 else if (s == 6)
                 {
                     if (count + n > MAXL) message(3);
-                    else { copy_block(lo,hi); mark = 255; cur = hi + 1; }
+                    else { copy_block(lo,hi); mark = NONE; cur = hi + 1; }
                 }
                 else if (move_block(lo,hi,s == 8))
                 {
-                    if (s == 7) { cur--; if (mark != 255) mark--; }
-                    else { cur++; if (mark != 255) mark++; }
+                    if (s == 7) { cur--; if (mark != NONE) mark--; }
+                    else { cur++; if (mark != NONE) mark++; }
                 }
             }
             if (s == 11)
             {
-                if (mark != 255) mark = 255;
+                if (mark != NONE) mark = NONE;
                 else if (cur < count) { mark = cur; message(U_MARKED); }
             }
             if (s == 9 && discard_ok()) { save_session(cur); return 0; }
@@ -1499,7 +1664,7 @@ int main(void)
         if (k & KEY_RIGHT) cur = cur == count ? 0 : (cur + ROWS < count ? cur + ROWS : count);
         if (k & KEY_A)
         {
-            mark = 255;
+            mark = NONE;
             if (cur == count) { if (insert(cur)) cur++; }
             else if (long_press(KEY_A)) insert(cur);
             else edit(cur);
@@ -1507,12 +1672,12 @@ int main(void)
         if ((k & KEY_B) && lo < count)
         {
             if (hi - lo >= UNDOS) message(U_BIG);
-            else if (delete_lines(lo,hi)) { cur = lo; mark = 255; }
+            else if (delete_lines(lo,hi)) { cur = lo; mark = NONE; }
         }
         if ((k & KEY_SELECT) && cur < count)
         {
             if (long_press(KEY_SELECT)) { cur = jump_ref(cur); continue; }
-            uint8_t c = prog[cur].cmd;
+            uint8_t c = cmd_of(cur);
             if (c < NCMD) show_doc(c);
             else cat_doc(c == LABEL ? 0 : (c == STRING ? CAT_STRING : CAT_COMMENT));
         }
